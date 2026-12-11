@@ -1,0 +1,10 @@
+<defines>
+OZMST270_GAMMA -> 20261119
+</defines>
+<module_info>
+name -> "O‘zMSt 270 algorithm 3 Gamma"
+</module_info>
+<requires>
+stream
+ozmst270_alg3
+</requires>

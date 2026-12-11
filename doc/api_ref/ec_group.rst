@@ -50,10 +50,22 @@ fields are supported.
           * As a special extension regarding the above restriction, the prime may
             alternately be 521 bits, in which case it must be exactly 2**521-1.
             It can also be 239 bits, in which case it must be the X9.63 239-bit prime.
-          * The prime must be congruent to 3 modulo 4
+          * The prime must be odd
           * The group order must have identical bitlength to the prime
           * No cofactor is allowed
           * An object identifier must be specified
+
+      .. cpp:function:: static EC_Group register_custom_group(const OID& oid, const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y, const BigInt& order, const BigInt& cofactor)
+
+          Register a curve with an explicit positive 32-bit cofactor. This avoids
+          the deprecated explicit-parameter constructor. Field sizes match the
+          cofactor-one registration API. The prime subgroup order must occupy
+          the same number of Montgomery words as the field prime, but its bit
+          length can differ. It must meet the API's lower size bound and exceed
+          the Hasse-interval width. The API verifies probable primality, exact
+          Hasse bound for cofactor*order, nonsingularity, generator coordinates
+          and generator order. The caller supplies a trusted parameter set and
+          its OID; registration does not assign or authenticate an identifier.
 
       .. cpp:function:: EC_Group(const BigInt& p, \
                const BigInt& a, \

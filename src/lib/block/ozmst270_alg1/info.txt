@@ -1,0 +1,10 @@
+<defines>
+OZMST270_ALG1 -> 20261125
+</defines>
+<module_info>
+name -> "O‘zMSt 270 algorithm 1 explicit-session prototype"
+</module_info>
+<requires>
+block
+bigint
+</requires>

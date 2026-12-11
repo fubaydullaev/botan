@@ -29,7 +29,8 @@ class GenericPrimeOrderCurve final : public PrimeOrderCurve,
                              const BigInt& b,
                              const BigInt& base_x,
                              const BigInt& base_y,
-                             const BigInt& order);
+                             const BigInt& order,
+                             uint32_t cofactor);
 
       size_t order_bits() const override;
 

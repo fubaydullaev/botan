@@ -27,7 +27,8 @@ class RandomNumberGenerator;
 namespace Botan::PCurve {
 
 /**
-* An elliptic curve without cofactor in Weierstrass form
+* An elliptic curve with a prime-order subgroup in Weierstrass form.
+* Generic instances can also represent a curve with a nontrivial cofactor.
 */
 class PrimeOrderCurve /* NOLINT(*-special-member-functions) */ {
    public:
@@ -54,7 +55,8 @@ class PrimeOrderCurve /* NOLINT(*-special-member-functions) */ {
                                                                 const BigInt& b,
                                                                 const BigInt& base_x,
                                                                 const BigInt& base_y,
-                                                                const BigInt& order);
+                                                                const BigInt& order,
+                                                                uint32_t cofactor = 1);
 
       typedef std::array<word, StorageWords> StorageUnit;
       typedef std::shared_ptr<const PrimeOrderCurve> CurvePtr;

@@ -105,7 +105,9 @@ class GenericCurveParams final {
                          const BigInt& b,
                          const BigInt& base_x,
                          const BigInt& base_y,
-                         const BigInt& order) :
+                         const BigInt& order,
+                         uint32_t cofactor) :
+            m_cofactor(cofactor),
             m_words(p.sig_words()),
             m_order_bits(order.bits()),
             m_order_bytes(order.bytes()),
@@ -119,6 +121,9 @@ class GenericCurveParams final {
             m_field_monty_r2(bn_to_fixed(m_monty_field.R2())),
             m_field_monty_r3(bn_to_fixed(m_monty_field.R3())),
             m_field_p_plus_1_over_4(bn_to_fixed_rev((p + 1) / 4)),
+            m_field_sqrt_odd_part(bn_to_fixed_rev(sqrt_odd_part(p))),
+            m_field_sqrt_initial_exp(bn_to_fixed_rev((sqrt_odd_part(p) + 1) / 2)),
+            m_field_sqrt_two_adicity(sqrt_two_adicity(p)),
             m_field_inv_2(bn_to_fixed((p / 2) + 1)),
             m_field_p_dash(m_monty_field.p_dash()),
 
@@ -139,6 +144,12 @@ class GenericCurveParams final {
 
          m_base_x = bn_to_fixed(m_monty_field.mul(base_x, m_monty_field.R2(), ws));
          m_base_y = bn_to_fixed(m_monty_field.mul(base_y, m_monty_field.R2(), ws));
+      }
+
+      uint32_t cofactor() const { return m_cofactor; }
+
+      size_t blinded_scalar_bits() const {
+         return m_order_bits + scalar_blinding_bits(m_order_bits) + ceil_log2(m_cofactor);
       }
 
       size_t words() const { return m_words; }
@@ -166,6 +177,12 @@ class GenericCurveParams final {
       const StorageUnit& field_monty_r3() const { return m_field_monty_r3; }
 
       const StorageUnit& field_p_plus_1_over_4() const { return m_field_p_plus_1_over_4; }
+
+      const StorageUnit& field_sqrt_odd_part() const { return m_field_sqrt_odd_part; }
+
+      const StorageUnit& field_sqrt_initial_exp() const { return m_field_sqrt_initial_exp; }
+
+      size_t field_sqrt_two_adicity() const { return m_field_sqrt_two_adicity; }
 
       const StorageUnit& field_inv_2() const { return m_field_inv_2; }
 
@@ -239,6 +256,20 @@ class GenericCurveParams final {
       }
 
    private:
+      // Public modulus metadata for the bounded Tonelli-Shanks decoder path.
+      static BigInt sqrt_odd_part(const BigInt& p) {
+         BigInt q = p - 1;
+         while(!q.is_odd()) { q >>= 1; }
+         return q;
+      }
+
+      static size_t sqrt_two_adicity(const BigInt& p) {
+         BigInt q = p - 1;
+         size_t s = 0;
+         while(!q.is_odd()) { q >>= 1; ++s; }
+         return s;
+      }
+
       static std::array<word, PrimeOrderCurve::StorageWords> bn_to_fixed(const BigInt& n) {
          const size_t n_words = n.sig_words();
          BOTAN_ASSERT_NOMSG(n_words <= PrimeOrderCurve::StorageWords);
@@ -255,6 +286,7 @@ class GenericCurveParams final {
       }
 
    private:
+      uint32_t m_cofactor;
       size_t m_words;
       size_t m_order_bits;
       size_t m_order_bytes;
@@ -270,6 +302,9 @@ class GenericCurveParams final {
       StorageUnit m_field_monty_r2;
       StorageUnit m_field_monty_r3;
       StorageUnit m_field_p_plus_1_over_4;
+      StorageUnit m_field_sqrt_odd_part;
+      StorageUnit m_field_sqrt_initial_exp;
+      size_t m_field_sqrt_two_adicity;
       StorageUnit m_field_inv_2;
       word m_field_p_dash;
 
@@ -898,13 +933,50 @@ class GenericField final {
       }
 
       std::pair<GenericField, CT::Choice> sqrt() const {
-         BOTAN_STATE_CHECK(m_curve->_params().field()[0] % 4 == 3);
+         if(m_curve->_params().field()[0] % 4 == 3) {
+            auto z = pow_vartime(m_curve->_params().field_p_plus_1_over_4());
+            const CT::Choice correct = (z.square() == *this);
+            z.conditional_assign(!correct, zero(m_curve));
+            return {z, correct};
+         }
 
-         auto z = pow_vartime(m_curve->_params().field_p_plus_1_over_4());
-         const CT::Choice correct = (z.square() == *this);
-         // Zero out the return value if it would otherwise be incorrect
-         z.conditional_assign(!correct, zero(m_curve));
-         return {z, correct};
+         // This path is only used to decode public SEC1 point encodings.
+         // Like pow_vartime above, it is not a constant-time field operation.
+         const auto one = GenericField::one(m_curve);
+         const auto nil = zero(m_curve);
+         if((*this == nil).as_bool()) { return {nil, CT::Choice::yes()}; }
+         const auto& q = m_curve->_params().field_sqrt_odd_part();
+         const size_t s = m_curve->_params().field_sqrt_two_adicity();
+         auto nonresidue = one + one;
+         auto c = nil;
+         bool found = false;
+         // Match the existing number-theory decoder's finite nonresidue bound.
+         for(size_t candidate = 2; candidate < 256; ++candidate) {
+            c = nonresidue.pow_vartime(q);
+            auto legendre = c;
+            for(size_t j = 1; j < s; ++j) { legendre = legendre.square(); }
+            if((legendre == one.negate()).as_bool()) { found = true; break; }
+            nonresidue = nonresidue + one;
+         }
+         if(!found) { return {nil, CT::Choice::no()}; }
+         auto x = pow_vartime(m_curve->_params().field_sqrt_initial_exp());
+         auto t = pow_vartime(q);
+         size_t m = s;
+         while(!(t == one).as_bool()) {
+            size_t i = 1;
+            auto squared = t.square();
+            while(i < m && !(squared == one).as_bool()) { squared = squared.square(); ++i; }
+            if(i >= m) { return {nil, CT::Choice::no()}; }
+            auto b = c;
+            for(size_t j = 0; j < m - i - 1; ++j) { b = b.square(); }
+            x *= b;
+            c = b.square();
+            t *= c;
+            m = i;
+         }
+         const CT::Choice correct = (x.square() == *this);
+         x.conditional_assign(!correct, nil);
+         return {x, correct};
       }
 
       GenericField(const GenericPrimeOrderCurve* curve, StorageUnit val) : m_curve(curve), m_val(val) {}
@@ -1346,7 +1418,10 @@ class GenericBlindingRandomness final {
             m_rerandomizers.reserve(Rerandomizations);
             for(size_t i = 0; i != Rerandomizations; ++i) {
                const auto bytes = std::span{buf}.subspan(m_scalars * m_mask_bytes + i * wide_bytes, wide_bytes);
-               m_rerandomizers.push_back(GenericField::from_wide_bytes(curve, bytes));
+               auto rerandomizer = GenericField::from_wide_bytes(curve, bytes);
+               // Projective scaling by zero destroys the represented point.
+               rerandomizer.conditional_assign(rerandomizer.is_zero(), GenericField::one(curve));
+               m_rerandomizers.push_back(std::move(rerandomizer));
             }
 
             const auto iso =
@@ -1437,13 +1512,16 @@ class GenericBlindedScalarBits final {
 
             const auto sw = scalar.to_words();
 
-            // Compute masked scalar s + k*n
+            // Add multiples of the full curve cardinality q*h. Decoders accept
+            // on-curve points outside the prime-order subgroup as well.
             params.mul(mask_n, mask, params.order());
-            bigint_add2(mask_n.data(), 2 * words, sw.data(), words);
+            const auto carry = bigint_linmul2(mask_n.data(), mask_n.size(), static_cast<word>(params.cofactor()));
+            BOTAN_ASSERT_NOMSG(carry == 0);
+            bigint_add2(mask_n.data(), mask_n.size(), sw.data(), words);
 
             std::reverse(mask_n.begin(), mask_n.end());
             m_bytes = store_be<std::vector<uint8_t>>(mask_n);
-            m_bits = order_bits + blinder_bits;
+            m_bits = params.blinded_scalar_bits();
          } else {
             // No RNG available, skip blinding
             m_bytes = scalar.serialize<std::vector<uint8_t>>();
@@ -1497,8 +1575,22 @@ GenericProjectivePoint varpoint_mul(const GenericAffinePoint& pt, const GenericS
    constexpr size_t TableSize = (1 << WindowBits) - 1;
 
    const GenericBlindingRandomness blinding(s.curve(), rng, 1);
-   const SharedZPointTable<GenericCurve> table(
-      pt, TableSize, GenericField::curve_a(pt.curve()), blinding.isomorphism());
+   const auto table = [&]() {
+      // Cofactor curves admit low-order points. Their table can contain the
+      // identity, invalidating the consecutive-multiple shared-Z shortcut.
+      if(s.curve()->_params().cofactor() != 1) {
+         std::vector<GenericProjectivePoint> points;
+         points.reserve(TableSize);
+         points.push_back(GenericProjectivePoint::from_affine(pt));
+         for(size_t i = 1; i < TableSize; ++i) {
+            points.push_back(points.back() + pt);
+         }
+         return SharedZPointTable<GenericCurve>(points, GenericField::curve_a(pt.curve()),
+            GenericField::one(pt.curve()), blinding.isomorphism());
+      }
+      return SharedZPointTable<GenericCurve>(
+         pt, TableSize, GenericField::curve_a(pt.curve()), blinding.isomorphism());
+   }();
    const GenericBlindedScalarBits bits(s, blinding, 0, WindowBits);
 
    return varpoint_exec<GenericCurve, WindowBits>(table, bits, blinding);
@@ -1523,8 +1615,7 @@ class GenericBaseMulTable final {
 
    private:
       static size_t blinded_scalar_bits(const GenericPrimeOrderCurve& curve) {
-         const size_t order_bits = curve.order_bits();
-         return order_bits + scalar_blinding_bits(order_bits);
+         return curve._params().blinded_scalar_bits();
       }
 
       std::vector<GenericAffinePoint> m_table;
@@ -1603,8 +1694,9 @@ class GenericVartimeWindowedMul2 final : public PrimeOrderCurve::PrecomputedMul2
 }  // namespace
 
 GenericPrimeOrderCurve::GenericPrimeOrderCurve(
-   const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y, const BigInt& order) :
-      m_params(std::make_unique<GenericCurveParams>(p, a, b, base_x, base_y, order)) {}
+   const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y,
+   const BigInt& order, uint32_t cofactor) :
+      m_params(std::make_unique<GenericCurveParams>(p, a, b, base_x, base_y, order, cofactor)) {}
 
 void GenericPrimeOrderCurve::_precompute_base_mul() {
    BOTAN_STATE_CHECK(m_basemul == nullptr);
@@ -1691,6 +1783,14 @@ bool GenericPrimeOrderCurve::mul2_vartime_x_mod_order_eq(const PrecomputedMul2Ta
    const auto pt = tbl.mul2_vartime(from_stash(s1), from_stash(s2));
 
    if(!pt.is_identity().as_bool()) {
+      // Unequal field/order bit lengths can give x = v + j*q with j >= 2.
+      // Reduce the public affine coordinate completely instead of using the
+      // two-candidate shortcut that relies on p < 2*q.
+      if(_params().field_bits() != _params().order_bits()) {
+         const auto x = to_affine_x<GenericCurve>(pt).serialize<std::vector<uint8_t>>();
+         const auto reduced = GenericScalar::from_wide_bytes(this, x);
+         return reduced && (*reduced == from_stash(v)).as_bool();
+      }
       const auto z2 = pt.z().square();
 
       const auto v_bytes = from_stash(v).serialize<std::vector<uint8_t>>();
@@ -1892,7 +1992,8 @@ PrimeOrderCurve::ProjectivePoint GenericPrimeOrderCurve::hash_to_curve_ro(
 }
 
 std::shared_ptr<const PrimeOrderCurve> PCurveInstance::from_params(
-   const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y, const BigInt& order) {
+   const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y,
+   const BigInt& order, uint32_t cofactor) {
    // We don't check that p and order are prime, or that the generator is on
    // the curve, on the assumption this has been checked already by EC_Group
 
@@ -1914,17 +2015,19 @@ std::shared_ptr<const PrimeOrderCurve> PCurveInstance::from_params(
       return {};
    }
 
-   // We don't want to deal with Shanks-Tonelli in the generic case
-   if(p % 4 != 3) {
+   // Odd prime fields use the existing p=3mod4 shortcut or bounded public-input
+   // Tonelli-Shanks for SEC1 decoding. Primality remains EC_Group's contract.
+   if(!p.is_odd()) {
       return {};
    }
 
-   // The bit length of the field and order being the same simplifies things
-   if(p_bits != order.bits()) {
+   // Arithmetic uses a shared Montgomery word width, not identical bit lengths.
+   // This includes the Ozmst256-bit-field/255-bit-order cofactor4 fixture.
+   if(cofactor == 0 || p.sig_words() != order.sig_words()) {
       return {};
    }
 
-   auto gpoc = std::make_shared<GenericPrimeOrderCurve>(p, a, b, base_x, base_y, order);
+   auto gpoc = std::make_shared<GenericPrimeOrderCurve>(p, a, b, base_x, base_y, order, cofactor);
    /*
    The implementation of this needs to call shared_from_this which is not usable
    until after the constructor has completed, so we have to do a two-stage

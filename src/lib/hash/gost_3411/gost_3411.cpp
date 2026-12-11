@@ -15,7 +15,13 @@ namespace Botan {
 /**
 * GOST 34.11 Constructor
 */
-GOST_34_11::GOST_34_11() : m_cipher(GOST_28147_89_Params("R3411_CryptoPro")), m_sum(32), m_hash(32), m_count(0) {}
+GOST_34_11::GOST_34_11() : GOST_34_11("R3411_CryptoPro") {}
+
+GOST_34_11::GOST_34_11(std::string_view param_name, bool empty_block) :
+      m_param_name(param_name), m_cipher(GOST_28147_89_Params(param_name)), m_sum(32), m_hash(32), m_count(0), m_empty_block(empty_block) {}
+
+GOST_34_11::GOST_34_11(std::span<const uint8_t> sbox, bool empty_block) :
+      m_cipher(sbox), m_sbox(sbox.begin(), sbox.end()), m_sum(32), m_hash(32), m_count(0), m_empty_block(empty_block) {}
 
 void GOST_34_11::clear() {
    m_cipher.clear();
@@ -203,6 +209,11 @@ void GOST_34_11::final_result(std::span<uint8_t> out) {
    if(!m_buffer.in_alignment()) {
       m_buffer.fill_up_with_zeros();
       compress_n(m_buffer.consume().data(), 1);
+   }
+
+   if(m_empty_block && m_count == 0) {
+      const uint8_t empty[32] = {0};
+      compress_n(empty, 1);
    }
 
    secure_vector<uint8_t> length_buf(32);

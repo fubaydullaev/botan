@@ -13,6 +13,7 @@
    #include <botan/data_src.h>
    #include <botan/der_enc.h>
    #include <botan/ec_group.h>
+   #include <botan/ec_apoint.h>
    #include <botan/hex.h>
    #include <botan/numthry.h>
    #include <botan/pk_keys.h>
@@ -20,6 +21,10 @@
    #include <botan/x509_key.h>
    #include <botan/internal/barrett.h>
    #include <botan/internal/ec_inner_data.h>
+   #if defined(BOTAN_HAS_ECDH)
+      #include <botan/ecdh.h>
+      #include <botan/pubkey.h>
+   #endif
    #include <array>
    #if defined(BOTAN_HAS_ECDSA)
       #include <botan/ecdsa.h>
@@ -532,6 +537,11 @@ class EC_Group_Registration_Tests final : public Test {
 
          if(Botan::EC_Group::supports_application_specific_group()) {
             results.push_back(test_ecc_registration());
+            results.push_back(test_odd_prime_registration());
+            results.push_back(test_cofactor_registration());
+   #if defined(BOTAN_HAS_ECDH)
+            results.push_back(test_cofactor_ecdh());
+   #endif
             results.push_back(test_ec_group_from_params());
             results.push_back(test_ec_group_bad_registration());
             results.push_back(test_ec_group_off_curve_generator());
@@ -551,6 +561,158 @@ class EC_Group_Registration_Tests final : public Test {
       }
 
    private:
+      static std::array<Botan::BigInt,7> cofactor_fixture_parameters() {
+         // Existing public numerical cofactor4 regression domain, not Ozmst OID data.
+         return {Botan::BigInt("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd97"),
+            Botan::BigInt("0xc2173f1513981673af4892c23035a27ce25e2013bf95aa33b22c656f277e7335"),
+            Botan::BigInt("0x295f9bae7428ed9ccc20e7c359a9d41a22fccd9108e17bf7ba9337a6f8ae9513"),
+            Botan::BigInt("0x91e38443a5e82c0d880923425712b2bb658b9196932e02c78b2582fe742daa28"),
+            Botan::BigInt("0x32879423ab1a0375895786c4bb46e9565fde0b5344766740af268adb32322e5c"),
+            Botan::BigInt("0x400000000000000000000000000000000fd8cddfc87b6635c115af556c360c67"),
+            Botan::BigInt("0x4")};
+      }
+
+      static Botan::EC_Group register_cofactor_fixture(const Botan::OID& oid,
+                                                        const std::array<Botan::BigInt,7>& p) {
+         return Botan::EC_Group::register_custom_group(oid,p[0],p[1],p[2],p[3],p[4],p[5],p[6]);
+      }
+
+      Test::Result test_cofactor_registration() {
+         Test::Result result("EC_Group explicit cofactor registration");
+         const Botan::OID oid("1.3.6.1.4.1.25258.4.9002"); // Test-local only.
+         const auto params=cofactor_fixture_parameters();
+         const auto reject=[&](const std::string& label,size_t index,const Botan::BigInt& value) {
+            auto bad=params;bad[index]=value;
+            result.test_throws<Botan::Invalid_Argument>(label,[&] {register_cofactor_fixture(oid,bad);});
+         };
+         reject("Zero cofactor",6,Botan::BigInt(0));
+         reject("Negative cofactor",6,Botan::BigInt::from_s32(-1));
+         reject("Cofactor exceeding32 bits",6,Botan::BigInt::power_of_2(32));
+         reject("Wrong cofactor one",6,Botan::BigInt(1));
+         reject("Wrong cofactor two",6,Botan::BigInt(2));
+         reject("Wrong cofactor three",6,Botan::BigInt(3));
+         reject("Even field",0,params[0]+1);
+         reject("Odd composite field",0,(params[0]/12)*12+9);
+         reject("Composite order",5,params[5]+1);
+         reject("Unsupported order width",5,Botan::BigInt(65537));
+         reject("Off-curve generator",4,params[4]+1);
+         auto singular=params;singular[1]=params[0]-3;singular[2]=Botan::BigInt(2);
+         result.test_throws<Botan::Invalid_Argument>("Singular curve",[&] {register_cofactor_fixture(oid,singular);});
+         auto small=params;small[3]=Botan::BigInt("0x0100fe73f595ff158e974b44d478d9588744fe5c192ac47ea63075dce7a14aaa");small[4]=Botan::BigInt("0x0000000000000000000000000000000000000000000000000000000000000000");
+         result.test_throws<Botan::Invalid_Argument>("Small-order generator",[&] {register_cofactor_fixture(oid,small);});
+         result.test_throws<Botan::Invalid_Argument>("Missing OID",[&] {register_cofactor_fixture(Botan::OID(),params);});
+         result.test_throws<Botan::Invalid_Argument>("Old overload retains equal-bit contract",[&] {
+            Botan::EC_Group::register_custom_group(oid,params[0],params[1],params[2],params[3],params[4],params[5]);
+         });
+         const auto group=register_cofactor_fixture(oid,params);
+         result.test_bn_eq("Explicit cofactor retained",group.get_cofactor(),4);
+         result.test_sz_eq("Order remains255 bits",group.get_order_bits(),255);
+         result.test_sz_eq("Field remains256 bits",group.get_p_bits(),256);
+         result.test_is_true("Modern cofactor backend",group.engine()==Botan::EC_Group_Engine::Generic);
+         result.test_is_true("Registered domain verifies",group.verify_group(rng(),true));
+         result.test_is_true("OID resolves registered domain",Botan::EC_Group::from_OID(oid)==group);
+         const auto point=Botan::EC_AffinePoint::generator(group);
+         const auto encoded=point.serialize_compressed<std::vector<uint8_t>>();
+         const auto decoded=Botan::EC_AffinePoint::deserialize_compressed(group,encoded);
+         result.test_is_true("Registered cofactor point roundtrip",decoded && *decoded==point);
+         result.test_is_true("Test-local cofactor OID removed",Botan::EC_Group::unregister(oid));
+         result.test_throws("Removed cofactor OID does not resolve",[&] {Botan::EC_Group::from_OID(oid);});
+         return result;
+      }
+
+   #if defined(BOTAN_HAS_ECDH)
+      Test::Result test_cofactor_ecdh() {
+         Test::Result result("EC_Group generic cofactor ECDH");
+         const Botan::OID oid("1.3.6.1.4.1.25258.4.9003"); // Test-local only.
+         const auto group=register_cofactor_fixture(oid,cofactor_fixture_parameters());
+         const Botan::ECDH_PrivateKey alice(group,Botan::EC_Scalar::from_bigint(group,Botan::BigInt(5)));
+         const Botan::ECDH_PrivateKey bob(group,Botan::EC_Scalar::from_bigint(group,Botan::BigInt(7)));
+         Botan::PK_Key_Agreement alice_ka(alice,rng(),"Raw"),bob_ka(bob,rng(),"Raw");
+         const auto expected=Botan::hex_decode("33109bdf2c06340eff491a1677a8b5d36bc265bd708c863f00f21924989c75e1"); // Independent [35]G.x.
+         result.test_bin_eq("Alice derives independent cofactor secret",alice_ka.derive_key(0,bob.public_value()).bits_of(),expected);
+         result.test_bin_eq("Bob derives independent cofactor secret",bob_ka.derive_key(0,alice.public_value()).bits_of(),expected);
+         const auto compressed=bob.public_ec_point().serialize_compressed<std::vector<uint8_t>>();
+         result.test_bin_eq("Compressed peer gives same secret",alice_ka.derive_key(0,compressed).bits_of(),expected);
+         const auto outside=Botan::hex_decode("040000000000000000000000000000000000000000000000000000000000000008ed3581bec3a800b4e42f823268b76d5802ff206853353b55a2b91452f2adfd07");
+         result.test_bin_eq("Outside point cofactor clearing matches independent compensation",
+            alice_ka.derive_key(0,outside).bits_of(),Botan::hex_decode("0fc8e527891685222392322c1beed6a7fbe184928cd0c5d880ed881b3e6f75c2"));
+         const auto small=Botan::hex_decode("040100fe73f595ff158e974b44d478d9588744fe5c192ac47ea63075dce7a14aaa0000000000000000000000000000000000000000000000000000000000000000");
+         result.test_throws<Botan::Decoding_Error>("Small-order peer rejected",[&] {alice_ka.derive_key(0,small);});
+         result.test_throws<Botan::Decoding_Error>("Identity peer rejected",[&] {alice_ka.derive_key(0,std::vector<uint8_t>{0});});
+         result.test_throws<Botan::Decoding_Error>("Off-curve peer rejected",[&] {alice_ka.derive_key(0,std::vector<uint8_t>(65,0xFF));});
+         result.test_bin_eq("Agreement recovers after rejected peer",alice_ka.derive_key(0,bob.public_value()).bits_of(),expected);
+         result.test_is_true("ECDH test OID removed",Botan::EC_Group::unregister(oid));
+         result.test_bin_eq("Held keys remain valid after unregister",alice_ka.derive_key(0,bob.public_value()).bits_of(),expected);
+         return result;
+      }
+   #endif
+
+      Test::Result test_odd_prime_registration() {
+         Test::Result result("EC_Group odd-prime registration");
+
+         // Exact supplied Annex B cofactor-one parameters. The OID is test-local,
+         // not an assignment of a production Ozmst parameter identifier.
+         const Botan::OID oid("1.3.6.1.4.1.25258.4.9001");
+         const Botan::BigInt p("0x8000000000000000000000000000000000000000000000000000000000000431");
+         const Botan::BigInt a(7);
+         const Botan::BigInt b("0x5FBFF498AA938CE739B8E022FBAFEF40563F6E6A3472FC2A514C0CE9DAE23B7E");
+         const Botan::BigInt x(2);
+         const Botan::BigInt y("0x8E2A8A0E65147D4BD6316030E16D19C85C97F0A9CA267122B96ABBCEA7E8FC8");
+         const Botan::BigInt order("0x8000000000000000000000000000000150FE8A1892976154C59CFC193ACCF5B3");
+
+         result.test_throws<Botan::Invalid_Argument>("Even field is rejected", [&] {
+            Botan::EC_Group::register_custom_group(oid, p + 1, a, b, x, y, order);
+         });
+         // An odd 256-bit,1-modulo4 multiple of3 must still be rejected as composite.
+         const Botan::BigInt composite = (p / 12) * 12 + 9;
+         result.test_throws<Botan::Invalid_Argument>("Odd composite field is rejected", [&] {
+            Botan::EC_Group::register_custom_group(oid, composite, a, b, x, y, order);
+         });
+         result.test_throws<Botan::Invalid_Argument>("Composite order is rejected", [&] {
+            Botan::EC_Group::register_custom_group(oid, p, a, b, x, y, order + 1);
+         });
+         result.test_throws<Botan::Invalid_Argument>("Singular curve is rejected", [&] {
+            Botan::EC_Group::register_custom_group(oid, p, p - 3, Botan::BigInt(2), x, y, order);
+         });
+         result.test_throws<Botan::Invalid_Argument>("Off-curve generator is rejected", [&] {
+            Botan::EC_Group::register_custom_group(oid, p, a, b, x, y + 1, order);
+         });
+         result.test_throws<Botan::Invalid_Argument>("Missing OID is rejected", [&] {
+            Botan::EC_Group::register_custom_group(Botan::OID(), p, a, b, x, y, order);
+         });
+         result.test_throws<Botan::Invalid_Argument>("Mismatched order bit length is rejected", [&] {
+            Botan::EC_Group::register_custom_group(oid, p, a, b, x, y, Botan::BigInt(65537));
+         });
+
+         const auto group = Botan::EC_Group::register_custom_group(oid, p, a, b, x, y, order);
+         result.test_is_true("Registration resolves by test-local OID", Botan::EC_Group::from_OID(oid) == group);
+         result.test_is_true("Registered group verifies", group.verify_group(rng(), true));
+   #if defined(BOTAN_HAS_PCURVES_GENERIC)
+         result.test_is_true("Registered Annex B uses generic backend", group.engine() == Botan::EC_Group_Engine::Generic);
+   #endif
+         const auto generator = Botan::EC_AffinePoint::generator(group);
+         const auto compressed = generator.serialize_compressed<std::vector<uint8_t>>();
+         const auto decoded = Botan::EC_AffinePoint::deserialize_compressed(group, compressed);
+         result.test_is_true("Registered generator compressed roundtrip", decoded && *decoded == generator);
+         result.test_is_true("Test-local OID is unregistered", Botan::EC_Group::unregister(oid));
+         result.test_throws("Unregistered test-local OID does not resolve", [&] {
+            Botan::EC_Group::from_OID(oid);
+         });
+
+         // P224 has two-adicity96 and must not silently skip the modern API.
+         if(Botan::EC_Group::known_named_groups().contains("secp224r1")) {
+            const auto p224 = Botan::EC_Group::from_name("secp224r1");
+            const auto registered = Botan::EC_Group::register_custom_group(p224.get_curve_oid(),
+               p224.get_p(), p224.get_a(), p224.get_b(), p224.get_g_x(), p224.get_g_y(), p224.get_order());
+            result.test_is_true("P224 registration preserves the named group", registered == p224);
+            const auto point = Botan::EC_AffinePoint::generator(registered);
+            const auto encoded = point.serialize_compressed<std::vector<uint8_t>>();
+            const auto recovered = Botan::EC_AffinePoint::deserialize_compressed(registered, encoded);
+            result.test_is_true("Registered P224 compressed roundtrip", recovered && *recovered == point);
+         }
+         return result;
+      }
+
       Test::Result test_ecc_registration() {
          Test::Result result("ECC registration");
 

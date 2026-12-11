@@ -134,7 +134,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       *    the 521-bit Mersenne prime (2**521-1) or exactly the 239-bit prime used in
       *    X9.62 239 bit groups (2**239 - 2**143 - 2**95 + 2**47 - 1)
       *
-      *  - The prime must be congruent to 3 modulo 4
+      *  - The prime must be odd
       *
       *  - The group order must have the same bit length as the prime. It is allowed
       *    for the order to be larger than p, but they must have the same bit length.
@@ -190,7 +190,7 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
       *    the 521-bit Mersenne prime (2**521-1) or exactly the 239-bit prime used in
       *    X9.62 239 bit groups (2**239 - 2**143 - 2**95 + 2**47 - 1)
       *
-      *  - The prime must be congruent to 3 modulo 4
+      *  - The prime must be odd
       *
       *  - The group order must have the same bit length as the prime. It is allowed
       *    for the order to be larger than p, but they must have the same bit length.
@@ -214,6 +214,40 @@ class BOTAN_PUBLIC_API(2, 0) EC_Group final {
                                             const BigInt& base_x,
                                             const BigInt& base_y,
                                             const BigInt& order);
+
+      /**
+      * Register an application-specific curve with an explicit cofactor.
+      *
+      * Field-size restrictions match the cofactor-one overload. The prime
+      * subgroup order must be at least 192 bits (128 while deprecated features
+      * are enabled) and occupy the same number of Montgomery words as p.
+      * Its bit length need not equal that of p. The cofactor must be positive
+      * and fit 32 bits. The subgroup must exceed the Hasse-interval width, and
+      * cofactor*order must satisfy the exact Hasse bound. The generator must
+      * be nonzero, lie on the nonsingular curve and have the claimed order.
+      * Both field modulus and subgroup order undergo probable-prime checks.
+      *
+      * The OID and parameters are supplied by the application; this function
+      * assigns no identifiers and establishes no production/security profile.
+      * @warning use only elliptic curve parameters that you trust
+      *
+      * @param oid application-supplied identifier for the curve
+      * @param p odd field prime under the supported field-size restrictions
+      * @param a coefficient in [0,p)
+      * @param b coefficient in (0,p)
+      * @param base_x generator x coordinate in [0,p)
+      * @param base_y generator y coordinate in [0,p)
+      * @param order prime order of the generator/subgroup
+      * @param cofactor positive 32-bit quotient of curve cardinality by order
+      */
+      static EC_Group register_custom_group(const OID& oid,
+                                            const BigInt& p,
+                                            const BigInt& a,
+                                            const BigInt& b,
+                                            const BigInt& base_x,
+                                            const BigInt& base_y,
+                                            const BigInt& order,
+                                            const BigInt& cofactor);
 
       /**
       * Decode a DER encoded ECC domain parameter set

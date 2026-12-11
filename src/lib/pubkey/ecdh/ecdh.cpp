@@ -11,6 +11,7 @@
 
 #include <botan/bigint.h>
 #include <botan/ec_group.h>
+#include <botan/rng.h>
 #include <botan/internal/ct_utils.h>
 #include <botan/internal/pk_ops_impl.h>
 #include <botan/internal/pk_options_impl.h>
@@ -41,6 +42,18 @@ class ECDH_KA_Operation final : public PK_Ops::Key_Agreement_with_KDF {
       secure_vector<uint8_t> raw_agree(const uint8_t w[], size_t w_len) override {
          const auto input_point = [&] {
             if(m_group.has_cofactor()) {
+               if(m_group.engine() == EC_Group_Engine::Generic) {
+                  const auto point = EC_AffinePoint::deserialize(m_group, {w, w_len});
+                  if(!point) {
+                     throw Decoding_Error("ECDH - Invalid elliptic curve point: not on curve");
+                  }
+                  // Generic cofactors fit 32 bits and are smaller than q.
+                  // Clear the cofactor on the public peer point before the
+                  // existing private multiplication/cofactor compensation.
+                  Null_RNG public_rng;
+                  const auto h = EC_Scalar::from_bigint(m_group, m_group.get_cofactor());
+                  return point->mul(h, public_rng);
+               }
 #if defined(BOTAN_HAS_LEGACY_EC_POINT)
                return EC_AffinePoint(m_group, m_group.get_cofactor() * m_group.OS2ECP(w, w_len));
 #else
@@ -73,7 +86,7 @@ class ECDH_KA_Operation final : public PK_Ops::Key_Agreement_with_KDF {
    private:
       static EC_Scalar mul_cofactor_inv(const EC_Group& group, const EC_Scalar& x) {
          // We implement BSI TR-03111 ECKAEG which only matters in the (rare/deprecated)
-         // case of a curve with cofactor.
+         // case of a curve with an explicit cofactor.
 
          if(group.has_cofactor()) {
             // We could precompute this but cofactors are rare

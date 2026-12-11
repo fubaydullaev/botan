@@ -1,0 +1,11 @@
+<defines>
+OZMST286_ALG1 -> 20261124
+</defines>
+<module_info>
+name -> "O‘zMSt 286 algorithm 1 explicit-domain integer signatures"
+</module_info>
+<requires>
+numbertheory
+pubkey
+ozmst285
+</requires>

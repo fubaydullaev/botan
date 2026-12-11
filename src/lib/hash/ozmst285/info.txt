@@ -1,0 +1,11 @@
+<defines>
+OZMST285 -> 20261119
+</defines>
+
+<module_info>
+name -> "O‘zMSt 285 algorithm 2 test profile"
+</module_info>
+
+<requires>
+gost_3411
+</requires>

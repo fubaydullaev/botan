@@ -19,12 +19,12 @@ void PrimeOrderCurve::Scalar::_zeroize() {
 
 //static
 std::shared_ptr<const PrimeOrderCurve> PrimeOrderCurve::from_params(
-   const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y, const BigInt& order) {
+   const BigInt& p, const BigInt& a, const BigInt& b, const BigInt& base_x, const BigInt& base_y, const BigInt& order, uint32_t cofactor) {
 #if defined(BOTAN_HAS_PCURVES_GENERIC)
-   return PCurveInstance::from_params(p, a, b, base_x, base_y, order);
+   return PCurveInstance::from_params(p, a, b, base_x, base_y, order, cofactor);
 #endif
 
-   BOTAN_UNUSED(p, a, b, base_x, base_y, order);
+   BOTAN_UNUSED(p, a, b, base_x, base_y, order, cofactor);
    return {};
 }
 

@@ -1,0 +1,11 @@
+<defines>
+OZMST285_ALG1 -> 20261125
+</defines>
+
+<module_info>
+name -> "O‘zMSt 285 algorithm 1 explicit parameters"
+</module_info>
+
+<requires>
+hash
+</requires>

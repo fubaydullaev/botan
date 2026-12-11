@@ -1,0 +1,9 @@
+<defines>
+OZMST270_ALG3 -> 20261119
+</defines>
+<module_info>
+name -> "O‘zMSt 270 algorithm 3 explicit-parameter block cipher"
+</module_info>
+<requires>
+gost_28147
+</requires>

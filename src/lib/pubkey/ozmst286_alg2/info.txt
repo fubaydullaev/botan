@@ -1,0 +1,13 @@
+<defines>
+OZMST286_ALG2 -> 20261119
+</defines>
+<module_info>
+name -> "O‘zMSt 286 algorithm 2 explicit-domain signatures"
+</module_info>
+<requires>
+pubkey
+ec_group
+pcurves_generic
+rng
+ozmst285
+</requires>

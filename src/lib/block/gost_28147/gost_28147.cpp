@@ -66,6 +66,25 @@ GOST_28147_89::GOST_28147_89(const GOST_28147_89_Params& param) :
    }
 }
 
+GOST_28147_89::GOST_28147_89(std::span<const uint8_t> sbox) :
+      m_SBOX(1024), m_name("GOST-28147-89(Explicit)") {
+   if(sbox.size() != 128) {
+      throw Invalid_Argument("GOST explicit S-box must contain 128 entries");
+   }
+   for(const auto value : sbox) {
+      if(value > 15) {
+         throw Invalid_Argument("GOST explicit S-box entries must be four-bit values");
+      }
+   }
+   for(size_t i = 0; i != 256; ++i) {
+      for(size_t pair = 0; pair != 4; ++pair) {
+         const uint32_t value = sbox[32 * pair + (i % 16)] |
+                                (static_cast<uint32_t>(sbox[32 * pair + 16 + i / 16]) << 4);
+         m_SBOX[256 * pair + i] = rotl_var<uint32_t>(value, (11 + 8 * pair) % 32);
+      }
+   }
+}
+
 std::string GOST_28147_89::name() const {
    return m_name;
 }

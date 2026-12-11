@@ -507,7 +507,7 @@ bool EC_Group::supports_application_specific_group() {
 
 //static
 bool EC_Group::supports_application_specific_group_with_cofactor() {
-#if defined(BOTAN_HAS_LEGACY_EC_POINT)
+#if defined(BOTAN_HAS_LEGACY_EC_POINT) || defined(BOTAN_HAS_PCURVES_GENERIC)
    return true;
 #else
    return false;
@@ -634,6 +634,18 @@ EC_Group EC_Group::register_custom_group(const OID& oid,
                                          const BigInt& base_x,
                                          const BigInt& base_y,
                                          const BigInt& order) {
+   BOTAN_ARG_CHECK(p.bits() == order.bits(), "EC_Group p and order must have the same number of bits");
+   return register_custom_group(oid, p, a, b, base_x, base_y, order, BigInt(1));
+}
+
+EC_Group EC_Group::register_custom_group(const OID& oid,
+                                         const BigInt& p,
+                                         const BigInt& a,
+                                         const BigInt& b,
+                                         const BigInt& base_x,
+                                         const BigInt& base_y,
+                                         const BigInt& order,
+                                         const BigInt& cofactor) {
    BOTAN_ARG_CHECK(oid.has_value(), "An OID is required for creating an EC_Group");
 
    // TODO(Botan4) remove this and require 192 bits minimum
@@ -665,13 +677,15 @@ EC_Group EC_Group::register_custom_group(const OID& oid,
       BOTAN_ARG_CHECK(p.bits() % 32 == 0, "EC_Group p must be a multiple of 32 bits");
    }
 
-   BOTAN_ARG_CHECK(p % 4 == 3, "EC_Group p must be congruent to 3 modulo 4");
+   BOTAN_ARG_CHECK(p.is_odd(), "EC_Group p must be odd");
 
    BOTAN_ARG_CHECK(a >= 0 && a < p, "EC_Group a is invalid");
    BOTAN_ARG_CHECK(b > 0 && b < p, "EC_Group b is invalid");
    BOTAN_ARG_CHECK(base_x >= 0 && base_x < p, "EC_Group base_x is invalid");
    BOTAN_ARG_CHECK(base_y >= 0 && base_y < p, "EC_Group base_y is invalid");
-   BOTAN_ARG_CHECK(p.bits() == order.bits(), "EC_Group p and order must have the same number of bits");
+   BOTAN_ARG_CHECK(order.bits() >= p_bits_lower_bound && p.sig_words() == order.sig_words(),
+                   "EC_Group field and order must have supported equal word widths");
+   BOTAN_ARG_CHECK(cofactor >= 1 && cofactor.bits() <= 32, "EC_Group cofactor must be a positive 32-bit integer");
 
    const auto mod_p = Barrett_Reduction::for_public_modulus(p);
    BOTAN_ARG_CHECK(is_bailie_psw_probable_prime_vartime(p), "EC_Group p is not prime");
@@ -680,9 +694,11 @@ EC_Group EC_Group::register_custom_group(const OID& oid,
 
    BOTAN_ARG_CHECK(p != order, "Anomalous elliptic curves are not supported");
 
-   // This catches someone "ignoring" a cofactor and just trying to
-   // provide the subgroup order
-   BOTAN_ARG_CHECK((p - order).abs().bits() <= (p.bits() / 2) + 1, "Hasse bound invalid");
+   // The verified generator gives order | #E. A subgroup larger than the
+   // Hasse interval leaves at most one possible multiple, fixing the cofactor.
+   BOTAN_ARG_CHECK(order * order > p * 16, "EC_Group subgroup too small to establish cardinality");
+   const BigInt distance = cofactor * order - (p + 1);
+   BOTAN_ARG_CHECK(distance * distance <= p * 4, "Hasse bound invalid");
 
    // Check that 4*a^3 + 27*b^2 != 0
    const auto discriminant = mod_p.reduce(mod_p.multiply(BigInt::from_s32(4), mod_p.cube(a)) +
@@ -693,8 +709,6 @@ EC_Group EC_Group::register_custom_group(const OID& oid,
    const auto y2 = mod_p.square(base_y);
    const auto x3_ax_b = mod_p.reduce(mod_p.cube(base_x) + mod_p.multiply(a, base_x) + b);
    BOTAN_ARG_CHECK(y2 == x3_ax_b, "EC_Group generator is not on the curve");
-
-   const BigInt cofactor(1);
 
    return EC_Group(
       ec_group_data().lookup_or_create(p, a, b, base_x, base_y, order, cofactor, oid, EC_Group_Source::ExternalSource));
@@ -892,15 +906,26 @@ bool EC_Group::verify_group(RandomNumberGenerator& /*rng*/, bool /*strong*/) con
       return false;
    }
 
-   // Reject if [cofactor]G is the identity. pcurves does not support cofactor != 1
-   // so this can only matter when the legacy backend is in use.
+#endif
+
+   // Reject if [cofactor]G is the identity for both supported engines.
    if(has_cofactor()) {
-      const EC_Point& base_point = get_base_point();
-      if((base_point * get_cofactor()).is_zero()) {
-         return false;
+#if defined(BOTAN_HAS_LEGACY_EC_POINT)
+      if(engine() == EC_Group_Engine::Legacy) {
+         if((get_base_point() * get_cofactor()).is_zero()) {
+            return false;
+         }
+      } else
+#endif
+      {
+         const auto h = EC_Scalar::from_bytes_mod_order(*this,
+            get_cofactor().serialize<std::vector<uint8_t>>(get_cofactor().bytes()));
+         Null_RNG public_rng;
+         if(EC_AffinePoint::g_mul(h, public_rng).is_identity()) {
+            return false;
+         }
       }
    }
-#endif
 
    return true;
 }

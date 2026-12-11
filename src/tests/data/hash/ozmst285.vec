@@ -1,0 +1,13 @@
+# Supplied 285-named PDF, internally O‘z DSt 1106:2009, Annex C.
+# Digest octets follow the conventional API order, reversed from the printed integer.
+[OZMST285-ALG2-TEST]
+In = 54686973206973206d6573736167652c206c656e6774683d3332206279746573
+Out = b1c466d37519b82e8319819ff32595e047a28cb6f83eff1c6916a815a637fffa
+
+In = 537570706f736520746865206f726967696e616c206d65737361676520686173206c656e677468203d203530206279746573
+Out = 471aba57a60a770d3a76130635c1fbea4ef14de51f78b4ae57dd893b62f55208
+
+# Derived regression fixture cross-checked with ozmstprov; not an official vector.
+# Includes the zero-filled message block required by the supplied section 7.2.
+In =
+Out = 891d358a84c6033cf17bac82d77bb5d6791695a08ffce3768d39fbcacf8b29bd

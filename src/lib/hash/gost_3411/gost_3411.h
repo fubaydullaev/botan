@@ -32,7 +32,12 @@ class GOST_34_11 final : public HashFunction {
       */
       size_t security_level() const override { return 105; }
 
-      std::unique_ptr<HashFunction> new_object() const override { return std::make_unique<GOST_34_11>(); }
+      std::unique_ptr<HashFunction> new_object() const override {
+         if(m_sbox.empty()) {
+            return std::make_unique<GOST_34_11>(m_param_name, m_empty_block);
+         }
+         return std::make_unique<GOST_34_11>(std::span<const uint8_t>(m_sbox), m_empty_block);
+      }
 
       std::unique_ptr<HashFunction> copy_state() const override;
 
@@ -40,16 +45,23 @@ class GOST_34_11 final : public HashFunction {
 
       GOST_34_11();
 
+      explicit GOST_34_11(std::string_view param_name, bool empty_block = false);
+
+      explicit GOST_34_11(std::span<const uint8_t> sbox, bool empty_block = false);
+
    private:
       void compress_n(const uint8_t input[], size_t blocks);
 
       void add_data(std::span<const uint8_t> input) override;
       void final_result(std::span<uint8_t> output) override;
 
+      std::string m_param_name;
       GOST_28147_89 m_cipher;
+      std::vector<uint8_t> m_sbox;
       AlignmentBuffer<uint8_t, 32> m_buffer;
       secure_vector<uint8_t> m_sum, m_hash;
       uint64_t m_count;
+      bool m_empty_block;
 };
 
 }  // namespace Botan

@@ -27,6 +27,10 @@
    #include <botan/internal/crc32.h>
 #endif
 
+#if defined(BOTAN_HAS_OZMST285)
+   #include <botan/internal/ozmst285.h>
+#endif
+
 #if defined(BOTAN_HAS_GOST_34_11)
    #include <botan/internal/gost_3411.h>
 #endif
@@ -175,6 +179,12 @@ std::unique_ptr<HashFunction> HashFunction::create(std::string_view algo_spec, s
 #if defined(BOTAN_HAS_MD4)
    if(algo_spec == "MD4") {
       return std::make_unique<MD4>();
+   }
+#endif
+
+#if defined(BOTAN_HAS_OZMST285)
+   if(algo_spec == "OZMST285-ALG2-TEST") {
+      return std::make_unique<OZMST285_Alg2_Test>();
    }
 #endif
 

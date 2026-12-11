@@ -91,8 +91,8 @@ EC_Group_Data::EC_Group_Data(const BigInt& p,
    }
 
    // Try a generic pcurves instance
-   if(!m_pcurve && !m_has_cofactor) {
-      m_pcurve = PCurve::PrimeOrderCurve::from_params(m_p, m_a, m_b, m_g_x, m_g_y, m_order);
+   if(!m_pcurve && m_cofactor >= 1 && m_cofactor.bits() <= 32) {
+      m_pcurve = PCurve::PrimeOrderCurve::from_params(m_p, m_a, m_b, m_g_x, m_g_y, m_order, static_cast<uint32_t>(m_cofactor.word_at(0)));
       if(m_pcurve) {
          m_engine = EC_Group_Engine::Generic;
       }

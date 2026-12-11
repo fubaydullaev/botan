@@ -1,0 +1,16 @@
+
+# Canonical shared integer fixture checksum across Windows/Linux.
+src/tests/data/pubkey/ozmst286-alg1.vec text eol=lf
+src/tests/data/pubkey/ozmst286-alg1-be-java.vec text eol=lf
+
+src/tests/data/pubkey/ozmst286-domain-entropy-1024-256.vec text eol=lf
+
+src/tests/data/pubkey/ozmst286-domain-entropy-256-255.vec text eol=lf
+src/tests/data/ozmst/ozmst270-key-preparation.vec text eol=lf
+src/tests/data/ozmst/ozmst285-r-source.vec text eol=lf
+
+src/tests/data/ozmst/ozmst285-128-kernel.vec text eol=lf
+
+src/tests/data/ozmst/ozmst285-functional-keys.vec text eol=lf
+
+src/tests/data/ozmst/ozmst285-checked-digest.vec text eol=lf

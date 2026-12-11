@@ -1,0 +1,9 @@
+<defines>
+OZMST270_MAC -> 20261119
+</defines>
+<module_info>
+name -> "O‘zMSt 270 algorithm 3 imitation MAC"
+</module_info>
+<requires>
+mac
+</requires>

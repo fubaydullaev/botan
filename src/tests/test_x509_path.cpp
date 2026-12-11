@@ -71,6 +71,41 @@ namespace {
    return m;
 }
 
+// The default policy, except that signatures created by the key of one certificate are refused
+class Policy_Rejecting_Key final : public Botan::Path_Validation_Policy {
+   public:
+      explicit Policy_Rejecting_Key(const Botan::X509_Certificate& cert) :
+            m_rejected_key(cert.subject_public_key()->subject_public_key()) {}
+
+      bool key_is_acceptable(const Botan::Public_Key& key) const override {
+         return key.subject_public_key() != m_rejected_key && Path_Validation_Policy::key_is_acceptable(key);
+      }
+
+   private:
+      std::vector<uint8_t> m_rejected_key;
+};
+
+// The default policy, except that exactly the named hashes are trusted
+class Policy_Trusting_Hashes final : public Botan::Path_Validation_Policy {
+   public:
+      explicit Policy_Trusting_Hashes(std::set<std::string> hashes) : m_hashes(std::move(hashes)) {}
+
+      bool hash_is_trusted(std::string_view hash_name) const override {
+         return m_hashes.contains(std::string(hash_name));
+      }
+
+   private:
+      std::set<std::string> m_hashes;
+};
+
+// The default policy, except that revocation information is required for all certificates
+class Policy_Requiring_Revocation_Info final : public Botan::Path_Validation_Policy {
+   public:
+      bool require_revocation_information() const override { return true; }
+
+      bool ocsp_all_intermediates() const override { return true; }
+};
+
    #if defined(BOTAN_HAS_RSA) && defined(BOTAN_HAS_EMSA_PKCS1)
 
 std::vector<Botan::X509_Certificate> load_cert_file(const std::string& filename) {
@@ -119,41 +154,6 @@ std::vector<Botan::Path_Validation_Restrictions> restrictions_to_test(bool req_r
       get_allow_non_self_signed_anchors_restrictions(req_revocation_info, ocsp_all_intermediates));
    return restrictions;
 }
-
-// The default policy, except that signatures created by the key of one certificate are refused
-class Policy_Rejecting_Key final : public Botan::Path_Validation_Policy {
-   public:
-      explicit Policy_Rejecting_Key(const Botan::X509_Certificate& cert) :
-            m_rejected_key(cert.subject_public_key()->subject_public_key()) {}
-
-      bool key_is_acceptable(const Botan::Public_Key& key) const override {
-         return key.subject_public_key() != m_rejected_key && Path_Validation_Policy::key_is_acceptable(key);
-      }
-
-   private:
-      std::vector<uint8_t> m_rejected_key;
-};
-
-// The default policy, except that exactly the named hashes are trusted
-class Policy_Trusting_Hashes final : public Botan::Path_Validation_Policy {
-   public:
-      explicit Policy_Trusting_Hashes(std::set<std::string> hashes) : m_hashes(std::move(hashes)) {}
-
-      bool hash_is_trusted(std::string_view hash_name) const override {
-         return m_hashes.contains(std::string(hash_name));
-      }
-
-   private:
-      std::set<std::string> m_hashes;
-};
-
-// The default policy, except that revocation information is required for all certificates
-class Policy_Requiring_Revocation_Info final : public Botan::Path_Validation_Policy {
-   public:
-      bool require_revocation_information() const override { return true; }
-
-      bool ocsp_all_intermediates() const override { return true; }
-};
 
 class X509test_Path_Validation_Tests final : public Test {
    public:

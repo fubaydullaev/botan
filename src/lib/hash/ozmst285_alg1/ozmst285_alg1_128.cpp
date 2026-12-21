@@ -4,6 +4,7 @@
 #include <botan/internal/ozmst285_alg1_128.h>
 #include <botan/mem_ops.h>
 #include <botan/exceptn.h>
+#include <algorithm>
 #include <cstring>
 namespace Botan {
 namespace {
@@ -196,4 +197,38 @@ secure_vector<uint8_t> ozmst285_alg1_128_transform(
    if((r&1u)!=0 || r<4 || r>10)throw Invalid_Argument("Invalid second-nibble R");
    process(h,n,ke,key,r);pack(h,result.data());pack(ke,result.data()+16);return result;
 }
+
+
+secure_vector<uint8_t> ozmst285_alg1_128_digest_framed(
+   std::span<const uint8_t> message, std::span<const uint8_t> trailers,
+   std::span<const uint8_t> original_key) {
+   if(original_key.size()!=16 || (trailers.size()!=32 && trailers.size()!=64)) {
+      throw Invalid_Argument("Explicit 16-byte key and 32- or 64-byte trailers required");
+   }
+   secure_vector<uint8_t> working(32), block(16);
+   bool seeded=false;
+   auto absorb = [&](std::span<const uint8_t> next) {
+      if(!seeded) {
+         std::copy(next.begin(),next.end(),working.begin());
+         std::copy(original_key.begin(),original_key.end(),working.begin()+16);
+         seeded=true;
+      } else {
+         auto state=std::span<const uint8_t>(working);
+         working=ozmst285_alg1_128_transform(state.first(16),next,state.subspan(16),original_key);
+      }
+   };
+   while(!message.empty()) {
+      const size_t take=std::min<size_t>(16,message.size());
+      std::fill(block.begin(),block.end(),0);
+      std::copy_n(message.begin(),take,block.begin());
+      absorb(block);
+      message=message.subspan(take);
+   }
+   while(!trailers.empty()) {
+      absorb(trailers.first(16));
+      trailers=trailers.subspan(16);
+   }
+   return secure_vector<uint8_t>(working.begin(),working.begin()+16);
+}
+
 }

@@ -48,6 +48,28 @@ Test::Result ozmst285_alg1_128_tests() {
       else result.test_throws("invalid second nibble",[&]{ozmst285_alg1_128_transform(shared,shared,shared,key);});
       result.test_bin_eq("R validation leaves caller key",key,original);
    }
+
+   std::istringstream framed(Test::read_data_file("ozmst/ozmst285-128-framed.vec"));
+   size_t framed_records=0;
+   while(std::getline(framed,line)) {
+      if(!line.empty() && line.back()=='\r')line.pop_back();
+      if(!line.empty() && line.front()=='#')continue;
+      std::istringstream row(line);std::vector<std::string> f;std::string field;
+      while(std::getline(row,field,'|')) f.push_back(field);
+      if(f.size()!=5 || f[0]!="F") throw Botan::Invalid_Argument("Malformed framing record");
+      auto key=Botan::hex_decode(f[1]),message=Botan::hex_decode(f[2]),trailers=Botan::hex_decode(f[3]);
+      const auto before=trailers;
+      result.test_bin_eq("explicit framing",Botan::ozmst285_alg1_128_digest_framed(message,trailers,key),Botan::hex_decode(f[4]));
+      result.test_bin_eq("trailers unchanged",trailers,before);
+      ++framed_records;
+   }
+   result.test_sz_eq("framing record count",framed_records,96);
+   for(size_t length : std::array<size_t,6>{0,16,31,33,63,65}) {
+      std::vector<uint8_t> trailers(length);
+      result.test_throws("invalid trailer extent",[&]{
+         Botan::ozmst285_alg1_128_digest_framed({},trailers,shared);
+      });
+   }
    return result;
 }
 BOTAN_REGISTER_TEST_FN("hash","ozmst285_alg1_128",ozmst285_alg1_128_tests);

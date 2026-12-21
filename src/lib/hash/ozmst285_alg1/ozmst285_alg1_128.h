@@ -12,5 +12,13 @@ namespace Botan {
 secure_vector<uint8_t> ozmst285_alg1_128_transform(
    std::span<const uint8_t> state,std::span<const uint8_t> block,
    std::span<const uint8_t> round_key,std::span<const uint8_t> original_key);
+/** Zero-pad only a partial message block and absorb explicit 32- or 64-byte
+ * caller-serialized trailers. Return the final 16-byte state only.
+ * No normative framing, production OID or constant-time claim.
+ */
+secure_vector<uint8_t> ozmst285_alg1_128_digest_framed(
+   std::span<const uint8_t> message, std::span<const uint8_t> trailers,
+   std::span<const uint8_t> original_key);
+
 }
 #endif

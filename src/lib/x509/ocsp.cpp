@@ -567,7 +567,10 @@ Certificate_Status_Code Response::verify_signature(const X509_Certificate& issue
    }
 
    try {
-      auto pub_key = issuer.subject_public_key();
+      auto pub_key = restrictions.public_key_for(issuer);
+      if(!pub_key) {
+         return Certificate_Status_Code::OCSP_SIGNATURE_ERROR;
+      }
 
       PK_Verifier verifier(*pub_key, m_sig_algo);
       verifier.update(ASN1::der_sequence_header(m_tbs_bits.size()));

@@ -9,6 +9,8 @@
 #include <botan/x509path.h>
 
 #include <botan/assert.h>
+#include <botan/ber_dec.h>
+#include <botan/bigint.h>
 #include <botan/ocsp.h>
 #include <botan/pk_keys.h>
 #include <botan/x509_ext.h>
@@ -379,12 +381,14 @@ CertificatePathStatusCodes PKIX::check_chain(const std::vector<X509_Certificate>
       } else {
          std::unique_ptr<Public_Key> issuer_key;
          try {
-            issuer_key = issuer.subject_public_key();
+            issuer_key = restrictions.public_key_for(issuer);
          } catch(...) {
             status.insert(Certificate_Status_Code::CERT_PUBKEY_INVALID);
          }
 
-         if(issuer_key) {
+         if(!issuer_key) {
+            status.insert(Certificate_Status_Code::CERT_PUBKEY_INVALID);
+         } else {
             if(!restrictions.key_is_acceptable(*issuer_key)) {
                status.insert(Certificate_Status_Code::SIGNATURE_METHOD_TOO_WEAK);
             }
@@ -630,7 +634,7 @@ Certificate_Status_Code verify_ocsp_signing_cert(const X509_Certificate& signing
    }
 
    try {
-      const auto ca_pub_key = ca.subject_public_key();
+      const auto ca_pub_key = restrictions.public_key_for(ca);
       if(!ca_pub_key || !signing_cert.check_signature(*ca_pub_key)) {
          return Certificate_Status_Code::OCSP_ISSUER_NOT_TRUSTED;
       }
@@ -767,6 +771,12 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
       }
 
       if(i < crls.size() && crls[i].has_value()) {
+         if(crls[i]->extensions().extension_set(OID("2.5.29.27"))) {
+            status.insert(crls[i]->extensions().critical_extension_set(OID("2.5.29.27"))
+                             ? Certificate_Status_Code::CRL_HAS_UNKNOWN_CRITICAL_EXTENSION
+                             : Certificate_Status_Code::CRL_INVALID_DELTA);
+            continue;
+         }
          const X509_Certificate& subject = cert_path.at(i);
          const X509_Certificate& ca = cert_path.at(i + 1);
 
@@ -792,7 +802,21 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
             status.insert(Certificate_Status_Code::CRL_HAS_EXPIRED);
          }
 
-         const auto ca_key = ca.subject_public_key();
+         std::unique_ptr<Public_Key> ca_key;
+         try {
+            ca_key = restrictions.public_key_for(ca);
+         } catch(...) {
+            status.insert(Certificate_Status_Code::CRL_BAD_SIGNATURE);
+            continue;
+         }
+         if(!ca_key) {
+            status.insert(Certificate_Status_Code::CRL_BAD_SIGNATURE);
+            continue;
+         }
+         if(!restrictions.key_is_acceptable(*ca_key)) {
+            status.insert(Certificate_Status_Code::SIGNATURE_METHOD_TOO_WEAK);
+            continue;
+         }
          const auto sig_status = crls[i]->verify_signature(*ca_key);
 
          if(sig_status.first != Certificate_Status_Code::VERIFIED) {
@@ -837,6 +861,160 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
    }
 
    return cert_status;
+}
+
+namespace {
+
+bool same_crl_extension(const X509_CRL& a, const X509_CRL& b, const OID& oid) {
+   const auto& ea = a.extensions();
+   const auto& eb = b.extensions();
+   if(ea.extension_set(oid) != eb.extension_set(oid)) {
+      return false;
+   }
+   return !ea.extension_set(oid) || ea.get_extension_bits(oid) == eb.get_extension_bits(oid);
+}
+
+bool valid_direct_entries(const X509_CRL& crl, bool is_delta) {
+   std::set<X509_Serial_Number> serials;
+   for(const auto& entry : crl.get_revoked()) {
+      if(entry.serial().is_negative() || !serials.insert(entry.serial()).second ||
+         entry.expire_time() > crl.this_update() ||
+         entry.extensions().has_unknown_critical_extension() ||
+         entry.extensions().extension_set(OID("2.5.29.29")) ||
+         (!is_delta && entry.reason_code() == CRL_Code::RemoveFromCrl)) {
+         return false;
+      }
+   }
+   return true;
+}
+
+std::optional<CRL_Code> current_crl_reason(const X509_CRL& crl,
+                                           const X509_Certificate& cert) {
+   for(const auto& entry : crl.get_revoked()) {
+      if(entry.serial() == cert.serial()) {
+         return entry.reason_code();
+      }
+   }
+   return std::nullopt;
+}
+
+bool compatible_delta(const X509_CRL& complete, const X509_CRL& delta) {
+   const OID indicator("2.5.29.27");
+   const OID authority("2.5.29.35");
+   const OID idp("2.5.29.28");
+   if(complete.issuer_dn() != delta.issuer_dn() ||
+      complete.extensions().extension_set(indicator) ||
+      !delta.extensions().critical_extension_set(indicator) ||
+      !complete.crl_number_bigint() || !delta.crl_number_bigint() ||
+      complete.authority_key_id().empty() ||
+      !same_crl_extension(complete, delta, authority) ||
+      !same_crl_extension(complete, delta, idp) ||
+      complete.this_update() > delta.this_update()) {
+      return false;
+   }
+   BigInt base;
+   BER_Decoder(delta.extensions().get_extension_bits(indicator), BER_Decoder::Limits::DER())
+      .decode(base).verify_end();
+   return !base.is_negative() && !complete.crl_number_bigint()->is_negative() &&
+          base <= *complete.crl_number_bigint() && *complete.crl_number_bigint() < *delta.crl_number_bigint();
+}
+
+bool delta_extensions_supported(const X509_CRL& delta) {
+   // The delta indicator is understood by this overload, but not by the
+   // ordinary single-CRL parser. No other unknown critical extension is accepted.
+   for(const auto& oid : delta.extensions().critical_extensions()) {
+      if(oid != OID("2.5.29.27") &&
+         dynamic_cast<const Cert_Extension::Unknown_Extension*>(delta.extensions().get_extension_object(oid))) {
+         return false;
+      }
+   }
+   return valid_direct_entries(delta, true);
+}
+
+}
+
+CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
+                                           const std::vector<std::optional<X509_CRL>>& complete_crls,
+                                           const std::vector<std::optional<X509_CRL>>& delta_crls,
+                                           std::chrono::system_clock::time_point ref_time,
+                                           const Path_Validation_Policy& restrictions) {
+   if(cert_path.empty() || complete_crls.size() > cert_path.size() - 1 ||
+      delta_crls.size() > cert_path.size() - 1) {
+      throw Invalid_Argument("Invalid direct CRL pair inventory");
+   }
+   auto status = PKIX::check_crl(cert_path, complete_crls, ref_time, restrictions);
+   status.resize(cert_path.size() - 1);
+   const X509_Time at(ref_time);
+   for(size_t i = 0; i < status.size(); ++i) {
+      if(i >= delta_crls.size() || !delta_crls[i]) {
+         continue;
+      }
+      auto& result = status[i];
+      // A base must independently provide authenticated, full reason coverage
+      // before a delta can update its status.
+      if(i >= complete_crls.size() || !complete_crls[i] ||
+         (!result.contains(Certificate_Status_Code::VALID_CRL_CHECKED) &&
+          !result.contains(Certificate_Status_Code::CERT_IS_REVOKED)) ||
+         std::any_of(result.begin(), result.end(), [](auto code) {
+            return code != Certificate_Status_Code::VALID_CRL_CHECKED &&
+                   code != Certificate_Status_Code::CERT_IS_REVOKED;
+         })) {
+         result.insert(Certificate_Status_Code::CRL_INVALID_DELTA);
+         continue;
+      }
+      const auto& subject = cert_path[i];
+      const auto& ca = cert_path[i + 1];
+      const auto& complete = *complete_crls[i];
+      const auto& delta = *delta_crls[i];
+      const auto applicability = crl_applicability_for(delta, subject);
+      try {
+         if(!applicability.usable || !applicability.full_coverage ||
+            !crl_applicability_for(complete, subject).full_coverage ||
+            !valid_direct_entries(complete, false) || !delta_extensions_supported(delta) ||
+            !compatible_delta(complete, delta) || !delta.next_update().time_is_set() ||
+            !complete.next_update().time_is_set() ||
+            at < delta.this_update() || at > delta.next_update()) {
+            result.insert(Certificate_Status_Code::CRL_INVALID_DELTA);
+            continue;
+         }
+         const auto key = restrictions.public_key_for(ca);
+         if(!key) {
+            result.insert(Certificate_Status_Code::CRL_BAD_SIGNATURE);
+            continue;
+         }
+         if(!restrictions.key_is_acceptable(*key)) {
+            result.insert(Certificate_Status_Code::SIGNATURE_METHOD_TOO_WEAK);
+            continue;
+         }
+         const auto signature = delta.verify_signature(*key);
+         if(signature.first != Certificate_Status_Code::VERIFIED) {
+            result.insert(Certificate_Status_Code::CRL_BAD_SIGNATURE);
+            continue;
+         }
+         if(!restrictions.hash_is_trusted(signature.second)) {
+            result.insert(Certificate_Status_Code::UNTRUSTED_HASH);
+            continue;
+         }
+         auto reason = current_crl_reason(complete, subject);
+         if(const auto update = current_crl_reason(delta, subject)) {
+            if(*update == CRL_Code::RemoveFromCrl) {
+               if(reason && *reason != CRL_Code::CertificateHold) {
+                  result.insert(Certificate_Status_Code::CRL_INVALID_DELTA);
+                  continue;
+               }
+               reason.reset();
+            } else {
+               reason = update;
+            }
+         }
+         result.erase(Certificate_Status_Code::CERT_IS_REVOKED);
+         result.erase(Certificate_Status_Code::VALID_CRL_CHECKED);
+         result.insert(reason ? Certificate_Status_Code::CERT_IS_REVOKED : Certificate_Status_Code::VALID_CRL_CHECKED);
+      } catch(...) {
+         result.insert(Certificate_Status_Code::CRL_INVALID_DELTA);
+      }
+   }
+   return status;
 }
 
 CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
@@ -1459,6 +1637,10 @@ bool Path_Validation_Policy::hash_is_trusted(std::string_view hash_name) const {
 
 bool Path_Validation_Policy::key_is_acceptable(const Public_Key& key) const {
    return key.estimated_strength() >= 110;
+}
+
+std::unique_ptr<Public_Key> Path_Validation_Policy::public_key_for(const X509_Certificate& cert) const {
+   return cert.subject_public_key();
 }
 
 bool Path_Validation_Policy::require_revocation_information() const {

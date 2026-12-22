@@ -103,7 +103,8 @@ BOTAN_PUBLIC_API(2, 0) bool operator!=(const CRL_Entry& lhs, const CRL_Entry& rh
 class BOTAN_PUBLIC_API(2, 0) X509_CRL final : public X509_Object {
    public:
       /**
-      * Check if this particular certificate is listed in the CRL
+      * Check if this particular certificate is listed in a complete CRL.
+      * Delta CRLs must be evaluated together with a compatible complete CRL.
       */
       bool is_revoked(const X509_Certificate& cert) const;
 

@@ -21,18 +21,30 @@ def extension(identifier, value, critical=False):
     return seq(encode_oid(identifier), der(1, b"\xff") if critical else b"", der(4, value))
 
 
-def sign_crl(profile, issuer, scalar, version=True, number=None, base=None, reason=None,
-             serial=301, aki=b"public fixture key", extra=b""):
+def sign_object(profile, scalar, tbs):
     p, a, b, q, gx, gy, h = curve_tuple(profile["curve"])
     encode = lambda v: v.to_bytes(32, "big")
     domain = SIGNER.crypto_ozmst286_alg2_domain_new(encode(p), encode(a), encode(b), encode(q),
                                                   h, encode(gx), encode(gy))
     if not domain:
         raise RuntimeError("Invalid test domain")
+    digest = DIGEST(tbs,table_bytes(profile["hash"]))[::-1]
+    signature = ctypes.create_string_buffer(64)
+    try:
+        if SIGNER.crypto_ozmst286_alg2_sign(domain,digest,encode(scalar),signature) != 1:
+            raise RuntimeError("Test signature failed")
+    finally:
+        SIGNER.crypto_ozmst286_alg2_domain_free(domain)
+    r,s = signature.raw[:32],signature.raw[32:]
+    return seq(tbs,alg(profile["pki"]["signature"]),bits(s+r))
+
+
+def sign_crl(profile, issuer, scalar, version=True, number=None, base=None, reason=None,
+             serial=301, aki=b"public fixture key", extra=b"", revocation_time=b"261220000000Z"):
     entries = b""
     if reason is not None:
         entry_ext = seq(extension("2.5.29.21", der(10, bytes([reason])))) if version else b""
-        entries = seq(seq(integer(serial), der(23, b"261220000000Z"), entry_ext))
+        entries = seq(seq(integer(serial), der(23, revocation_time), entry_ext))
     ext = b""
     if number is not None:
         ext += extension("2.5.29.20", integer(number))
@@ -45,15 +57,7 @@ def sign_crl(profile, issuer, scalar, version=True, number=None, base=None, reas
     tbs = seq(integer(1) if version else b"", algorithm, issuer,
               der(23,b"261221000000Z"), der(23,b"261231000000Z"), entries,
               der(160,seq(ext)) if ext else b"")
-    digest = DIGEST(tbs,table_bytes(profile["hash"]))[::-1]
-    signature = ctypes.create_string_buffer(64)
-    try:
-        if SIGNER.crypto_ozmst286_alg2_sign(domain,digest,encode(scalar),signature) != 1:
-            raise RuntimeError("Test signature failed")
-    finally:
-        SIGNER.crypto_ozmst286_alg2_domain_free(domain)
-    r,s = signature.raw[:32],signature.raw[32:]
-    return seq(tbs,algorithm,bits(s+r))
+    return sign_object(profile, scalar, tbs)
 
 
 class CRLFormats(unittest.TestCase):

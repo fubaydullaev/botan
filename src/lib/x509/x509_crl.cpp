@@ -94,6 +94,9 @@ X509_CRL::X509_CRL(const X509_DN& issuer,
 * Check if this particular certificate is listed in the CRL
 */
 bool X509_CRL::is_revoked(const X509_Certificate& cert) const {
+   if(extensions().extension_set(OID("2.5.29.27"))) {
+      throw Invalid_Argument("A delta CRL requires a compatible complete CRL");
+   }
    const bool serial_appears = data().m_revoked_serials.contains(cert.serial());
 
    // If the serial number does not appear in the revocation list then
@@ -215,6 +218,12 @@ std::unique_ptr<CRL_Data> decode_crl_body(const std::vector<uint8_t>& body, cons
    }
 
    tbs_crl.verify_end("Unexpected trailing data after CRL");
+   const bool delta = data->m_extensions.critical_extension_set(OID("2.5.29.27"));
+   for(const auto& entry : data->m_entries) {
+      if(entry.reason_code() == CRL_Code::RemoveFromCrl && !delta) {
+         throw Decoding_Error("Complete CRL includes invalid RemoveFromCrl");
+      }
+   }
 
    // Now cache some fields from the extensions
    if(const auto* ext = data->m_extensions.get_extension_object_as<Cert_Extension::CRL_Number>()) {

@@ -465,3 +465,45 @@ The optional Botan mode uses OpenSSL's path policy and revocation
 engine. Botan's own PKIX implementation has separate limitations
 around delegated CRLs and certificate policy processing. Neither
 test profile mapping establishes a national production default.
+
+## Standalone Botan PKIX and direct delta CRLs
+
+Botan's native Path_Validation_Policy now exposes public_key_for for
+applications with explicit, caller-configured SubjectPublicKeyInfo
+profiles. The default still uses Botan's standard certificate key
+decoder. Certificate, CRL and OCSP signatures continue through Botan's
+existing signature verification and key/hash policy checks; an unavailable
+key fails validation. The synthetic OZmst test override is process-local
+and registers only its public test signature identifiers.
+
+The native PKIX::check_crl overload accepts an already validated path
+and explicit complete and delta CRL pairs. It verifies base and delta
+signatures, issuer, scope, authority key identifier, number compatibility,
+current validity and full reason coverage. A delta may release a
+certificate hold; a permanent revocation cannot be cleared by this
+bounded implementation. Delta-only and future-dated entries are
+rejected. The CRL parser accepts removeFromCRL only within a critical
+delta CRL and the standalone is_revoked method requires a complete CRL.
+
+Build Botan with the x509, ozmst286_alg2, ozmst285, system_rng, hex,
+pcurves_generic, rsa, ecdsa, emsa_pkcs1, emsa_pssr and sha2_64 modules enabled. With the resulting build
+directory's public and internal includes, compile and run:
+
+    g++ -std=c++20 -I/path/to/build/include/public -I/path/to/build/include/internal botan_native_pkix.cpp /path/to/libbotan-3.a -o botan-native-pkix.exe
+    ./botan-native-pkix.exe multi-cases.vec pkix.vec botan-delta.vec
+
+On Windows, link ws2_32, bcrypt, crypt32, advapi32 and userenv as required
+by the Botan build. The delta corpus can be regenerated using
+prepare_botan_delta.py and the public native digest/signature companion:
+
+    python -B prepare_botan_delta.py --digest /path/to/ozmst-digest.dll --signer /path/to/ozmst286.dll --output botan-delta.vec
+
+The standalone test matrix accepted 40 complete-CRL paths, 20 delta hold releases, and 20 permitted DNS name cases. It rejected 80 revoked/tampered/untrusted paths, 180 invalid delta cases, and 40 excluded/out-of-scope DNS names. The native name-constraint engine processed the original OZmSt-signed certificates.
+
+This standalone implementation processes direct complete/delta CRLs
+with full reason coverage. Delegated indirect CRLs, partial reason-mask
+accumulation, and general certificate-policy-tree processing need
+separate native implementation. The caller supplies the public test
+profile and trusted path. No national parameter assignment is inferred.
+The expanded Botan 3.15.0 build also passed all 32,472 selected existing X.509 and OZmSt tests.
+References: https://www.rfc-editor.org/rfc/rfc5280 and https://www.rfc-editor.org/rfc/rfc9618.html

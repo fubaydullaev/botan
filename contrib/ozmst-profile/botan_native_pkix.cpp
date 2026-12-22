@@ -1,0 +1,214 @@
+/* Public synthetic profiles exercising Botan's native X.509 path engine. */
+#include <botan/asn1_obj.h>
+#include <botan/ber_dec.h>
+#include <botan/bigint.h>
+#include <botan/certstor.h>
+#include <botan/ec_group.h>
+#include <botan/hex.h>
+#include <botan/internal/ozmst285.h>
+#include <botan/internal/ozmst286_alg2.h>
+#include <botan/pk_ops.h>
+#include <botan/system_rng.h>
+#include <botan/x509_crl.h>
+#include <botan/x509cert.h>
+#include <botan/x509path.h>
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+using Bytes = std::vector<uint8_t>;
+using Row = std::vector<std::string>;
+static const std::string key_oid = "1.2.860.3.15.2.1.2.1";
+static const std::string hash_oid = "1.2.860.3.15.2.3.2.1.1";
+static const std::string sig_oid = "1.2.860.3.15.2.1.2.2.2.";
+static const Bytes table = Botan::hex_decode("0a040506080103070d0c0e0009020b0f050f0400020d0b09010706030c0e0a08070f0c0e09040100030b0502060a080d040a070c000f02080e0106050d0b09030706040b090c020a0108000e0f0d0305070602040d090f000a01050b080e0c030d0e04010700050a030c080f0602090b01030a09050b040f0806070e0d00020c");
+static void check(bool ok, const char* message) {
+   if(!ok) throw std::runtime_error(message);
+}
+static Row split(std::string line) {
+   if(!line.empty() && line.back() == '\r') line.pop_back();
+   std::istringstream input(line);
+   Row fields;
+   std::string field;
+   while(std::getline(input,field,'|')) fields.push_back(field);
+   return fields;
+}
+class ExplicitVerification final : public Botan::PK_Ops::Verification {
+   public:
+      ExplicitVerification(const Botan::EC_Group& group, Bytes point) :
+         m_algorithm(group,Botan::system_rng()), m_point(std::move(point)), m_hash(table) {}
+      void update(std::span<const uint8_t> data) override { m_hash.update(data); }
+      bool is_valid_signature(std::span<const uint8_t> signature) override {
+         const auto digest=m_hash.final();
+         if(signature.size()!=64) return false;
+         Bytes raw(signature.begin()+32,signature.end());
+         raw.insert(raw.end(),signature.begin(),signature.begin()+32);
+         return m_algorithm.verify_digest(m_point,digest,raw);
+      }
+      std::string hash_function() const override { return "OZMST285-ALG2-EXPLICIT"; }
+   private:
+      Botan::OZMST286_Alg2 m_algorithm;
+      Bytes m_point;
+      Botan::OZMST285_Alg2_Explicit m_hash;
+};
+class ExplicitPublicKey final : public Botan::OZMST286_Alg2_PublicKey {
+   public:
+      ExplicitPublicKey(const Botan::EC_Group& group, Bytes point, size_t profile) :
+         Botan::OZMST286_Alg2_PublicKey(group,point,table,Botan::system_rng()), m_profile(profile) {}
+      std::unique_ptr<Botan::PK_Ops::Verification> create_x509_verification_op(
+         const Botan::AlgorithmIdentifier& algorithm, std::string_view provider) const override {
+         if(!provider.empty() || !algorithm.parameters_are_empty() ||
+            algorithm.oid().to_string()!=sig_oid+std::to_string(m_profile+2))
+            throw Botan::Decoding_Error("Unrecognized synthetic signature parameters");
+         return std::make_unique<ExplicitVerification>(m_group,m_public_point);
+      }
+      Botan::Signature_Format _default_x509_signature_format() const override {
+         return Botan::Signature_Format::Standard;
+      }
+   private:
+      size_t m_profile;
+};
+class ExplicitPolicy final : public Botan::Path_Validation_Policy {
+   public:
+      explicit ExplicitPolicy(const std::string& file) {
+         std::ifstream input(file);
+         std::string line;
+         while(std::getline(input,line)) {
+            auto f=split(line);
+            check(f.size()==13,"Invalid explicit curve vector");
+            size_t index=std::stoul(f[0]);
+            if(index%9==0) {
+               m_domains.at(index/9)=Botan::EC_Group(Botan::BigInt("0x"+f[2]),Botan::BigInt("0x"+f[3]),
+                  Botan::BigInt("0x"+f[4]),Botan::BigInt("0x"+f[7]),Botan::BigInt("0x"+f[8]),
+                  Botan::BigInt("0x"+f[5]),Botan::BigInt("0x"+f[6]));
+            }
+         }
+         for(size_t i=0;i<4;++i) {
+            check(m_domains[i].initialized(),"Missing test domain");
+            Botan::OID::register_oid(Botan::OID(sig_oid+std::to_string(i+2)),
+                                    "OZMST-SYNTHETIC-SIG-"+std::to_string(i+1));
+         }
+      }
+      std::unique_ptr<Botan::Public_Key> public_key_for(const Botan::X509_Certificate& cert) const override {
+         const auto& alg=cert.subject_public_key_algo();
+         if(alg.oid().to_string()!=key_oid) return Path_Validation_Policy::public_key_for(cert);
+         Botan::OID curve,hash;
+         Botan::BER_Decoder(alg.parameters()).start_sequence().decode(curve).decode(hash).end_cons().verify_end();
+         check(hash.to_string()==hash_oid,"Unknown test hash parameters");
+         size_t i=0;
+         while(i<4 && curve.to_string()!=key_oid+"."+std::to_string(i+1)) ++i;
+         check(i<4,"Unknown test curve parameters");
+         Bytes raw;
+         Botan::BER_Decoder(cert.subject_public_key_bitstring()).decode(raw,Botan::ASN1_Type::OctetString).verify_end();
+         check(raw.size()==64,"Wrong test public-key width");
+         Bytes point{4};
+         point.insert(point.end(),raw.rbegin()+32,raw.rend());
+         point.insert(point.end(),raw.rbegin(),raw.rbegin()+32);
+         return std::make_unique<ExplicitPublicKey>(m_domains.at(i),point,i);
+      }
+      bool key_is_acceptable(const Botan::Public_Key& key) const override {
+         return dynamic_cast<const ExplicitPublicKey*>(&key)!=nullptr || Path_Validation_Policy::key_is_acceptable(key);
+      }
+      bool hash_is_trusted(std::string_view name) const override {
+         return name=="OZMST285-ALG2-EXPLICIT" || Path_Validation_Policy::hash_is_trusted(name);
+      }
+      bool require_self_signed_trust_anchors() const override { return false; }
+      bool require_revocation_information() const override { return true; }
+      bool ocsp_all_intermediates() const override { return true; }
+   private:
+      std::array<Botan::EC_Group,4> m_domains;
+};
+static Botan::X509_Certificate cert(const std::string& h) { return Botan::X509_Certificate(Botan::hex_decode(h)); }
+static Botan::X509_CRL crl(const std::string& h) { return Botan::X509_CRL(Botan::hex_decode(h)); }
+static std::string tamper(std::string h) { h.back()=h.back()=='0'?'1':'0';return h; }
+static bool validate(const ExplicitPolicy& policy,const Botan::X509_Certificate& root,
+                     const Botan::X509_Certificate& intermediate,const Botan::X509_Certificate& leaf,
+                     const Botan::X509_CRL& root_crl,const Botan::X509_CRL& leaf_crl,
+                     std::string& result) {
+   Botan::Certificate_Store_In_Memory store(root);
+   store.add_crl(root_crl);
+   store.add_crl(leaf_crl);
+   auto at=std::chrono::system_clock::from_time_t(1797897600);
+   auto validation=Botan::x509_path_validate(std::vector<Botan::X509_Certificate>{leaf,intermediate},policy,
+      std::vector<Botan::Certificate_Store*>{&store},"",Botan::Usage_Type::UNSPECIFIED,at);
+   result=validation.result_string();
+   return validation.successful_validation();
+}
+static void delta_tests(const ExplicitPolicy& policy,const std::string& file) {
+   using Code=Botan::Certificate_Status_Code;
+   const auto at=std::chrono::system_clock::from_time_t(1797897600);
+   std::ifstream input(file);
+   std::string line;
+   size_t accepted=0,rejected=0,name_accepted=0,name_rejected=0;
+   while(std::getline(input,line)) {
+      auto f=split(line);
+      check(f.size()==17,"Invalid delta fixture");
+      auto root=cert(f[0]),ca=cert(f[1]),leaf=cert(f[2]);
+      const std::vector<Botan::X509_Certificate> path{leaf,ca,root};
+      auto chain=Botan::PKIX::check_chain(path,at,"",Botan::Usage_Type::UNSPECIFIED,policy);
+      check(Botan::PKIX::overall_status(chain)==Code::VERIFIED,"Delta fixture path invalid");
+      const auto root_crl=crl(f[3]);
+      auto run=[&](const std::optional<Botan::X509_CRL>& complete,const Botan::X509_CRL& delta) {
+         auto status=Botan::PKIX::check_crl(path,{complete,root_crl},{delta},at,policy);
+         auto all=chain;
+         Botan::PKIX::merge_revocation_status(all,status,{},policy);
+         return Botan::PKIX::overall_status(all);
+      };
+      check(run(crl(f[4]),crl(f[5]))==Code::VERIFIED,"Delta hold removal rejected");accepted++;
+      check(run(crl(f[10]),crl(f[6]))==Code::CERT_IS_REVOKED,"Delta revocation not detected");rejected++;
+      check(run(crl(f[10]),crl(f[7]))==Code::CRL_INVALID_DELTA,"Incompatible base accepted");rejected++;
+      check(run(crl(f[10]),crl(f[8]))==Code::CRL_INVALID_DELTA,"Mismatched AKI accepted");rejected++;
+      check(run(crl(f[9]),crl(f[5]))!=Code::VERIFIED,"Permanent revocation cleared");rejected++;
+      check(run(std::nullopt,crl(f[5]))!=Code::VERIFIED,"Delta without base accepted");rejected++;
+      check(run(crl(f[10]),crl(tamper(f[6])))==Code::CRL_BAD_SIGNATURE,"Tampered delta accepted or misclassified");rejected++;
+      auto standalone=Botan::PKIX::check_crl(path,{crl(f[5]),root_crl},at,policy);
+      check(standalone[0].contains(Code::CRL_HAS_UNKNOWN_CRITICAL_EXTENSION),"Delta treated as complete CRL");rejected++;
+      check(run(crl(f[4]),crl(f[11]))!=Code::VERIFIED,"Future-dated hold release accepted");rejected++;
+      bool invalid_complete=false;
+      try { (void)crl(f[12]); } catch(const Botan::Decoding_Error&) { invalid_complete=true; }
+      check(invalid_complete,"Complete CRL with removeFromCRL accepted");rejected++;
+      const auto name_ca=cert(f[13]);
+      auto name_status=[&](size_t index){
+         return Botan::PKIX::overall_status(Botan::PKIX::check_chain(
+            {cert(f[index]),name_ca,root},at,"",Botan::Usage_Type::UNSPECIFIED,policy));
+      };
+      check(name_status(14)==Code::VERIFIED,"Permitted DNS name rejected");name_accepted++;
+      check(name_status(15)==Code::NAME_CONSTRAINT_ERROR,"Excluded DNS name accepted");name_rejected++;
+      check(name_status(16)==Code::NAME_CONSTRAINT_ERROR,"Out-of-scope DNS name accepted");name_rejected++;
+   }
+   check(accepted==20&&rejected==180&&name_accepted==20&&name_rejected==40,"Wrong delta/name test inventory");
+   std::cout<<"Standalone Botan delta CRL: "<<accepted<<" accepted, "<<rejected<<" rejected\n";
+   std::cout<<"Standalone Botan DNS name constraints: "<<name_accepted<<" accepted, "<<name_rejected<<" rejected\n";
+}
+
+int main(int argc,char** argv) {
+   try {
+      check(argc==4,"Usage: multi-cases.vec pkix.vec botan-delta.vec");
+      ExplicitPolicy policy(argv[1]);
+      std::ifstream input(argv[2]);
+      std::string line;
+      int accepted=0,rejected=0;
+      while(std::getline(input,line)) {
+         auto f=split(line);
+         check(f.size()==7,"Invalid path fixture");
+         auto root=cert(f[0]),ca=cert(f[1]),one=cert(f[2]),two=cert(f[3]);
+         auto root_crl=crl(f[4]),clean=crl(f[5]),revoked=crl(f[6]);
+         std::string detail;
+         for(const auto& leaf:{one,two}) {
+            if(!validate(policy,root,ca,leaf,root_crl,clean,detail))
+               throw std::runtime_error("Valid native Botan path rejected: "+detail);
+            accepted++;
+         }
+         check(!validate(policy,root,ca,two,root_crl,revoked,detail),"Revoked certificate accepted");
+         check(!validate(policy,root,ca,cert(tamper(f[2])),root_crl,clean,detail),"Tampered certificate accepted");
+         check(!validate(policy,root,ca,one,root_crl,crl(tamper(f[5])),detail),"Tampered CRL accepted");
+         check(!validate(policy,two,ca,one,root_crl,clean,detail),"Wrong trust anchor accepted");
+         rejected+=4;
+      }
+      check(accepted==40&&rejected==80,"Wrong native Botan result inventory");
+      std::cout<<"Standalone Botan PKIX direct CRL: "<<accepted<<" accepted, "<<rejected<<" rejected\n";
+      delta_tests(policy,argv[3]);
+      return 0;
+   } catch(const std::exception& e) { std::cerr<<e.what()<<"\n";return 1; }
+}

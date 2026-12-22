@@ -65,6 +65,18 @@ class BOTAN_PUBLIC_API(3, 15) Path_Validation_Policy /* NOLINT(*-special-member-
       virtual bool key_is_acceptable(const Public_Key& key) const;
 
       /**
+      * Decode the public key of a certificate participating in path validation.
+      * The default uses the certificate's standard SubjectPublicKeyInfo decoder.
+      * Applications with an explicitly configured algorithm profile can override
+      * this method to supply a key implementation for that profile. The key
+      * must be decoded from the supplied certificate, not from external key
+      * material. Signature verification and key/hash policy checks still apply.
+      *
+      * Throw a decoding error or return nullptr if the key cannot be decoded.
+      */
+      virtual std::unique_ptr<Public_Key> public_key_for(const X509_Certificate& cert) const;
+
+      /**
       * @return whether revocation information is required. Default is false
       */
       virtual bool require_revocation_information() const;
@@ -694,6 +706,23 @@ CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 14) check_crl(const std::vector<X
                                                              const std::vector<std::optional<X509_CRL>>& crls,
                                                              std::chrono::system_clock::time_point ref_time,
                                                              const Path_Validation_Policy& restrictions);
+
+/**
+* Check supplied direct complete/delta CRL pairs for a validated path.
+*
+* Each entry at index i applies to cert_path[i]. A delta requires a complete
+* CRL with the same authenticated issuer and scope, compatible CRL numbers,
+* and current validity. This overload checks both signatures and only
+* accepts removeFromCRL for a certificate hold or an absent base entry.
+* Indirect CRLs and partial reason coverage cannot establish non-revocation
+* through this overload. No CRLs are fetched.
+*/
+CertificatePathStatusCodes BOTAN_PUBLIC_API(3, 15)
+   check_crl(const std::vector<X509_Certificate>& cert_path,
+             const std::vector<std::optional<X509_CRL>>& complete_crls,
+             const std::vector<std::optional<X509_CRL>>& delta_crls,
+             std::chrono::system_clock::time_point ref_time,
+             const Path_Validation_Policy& restrictions);
 
 /**
 * Check CRLs for revocation information

@@ -71,6 +71,21 @@ Test::Result ozmst285_explicit_tests() {
    const auto alternate_output = other.final();
    result.test_bin_eq("CryptoPro serialization", alternate_output, gost->final());
    result.test_is_true("explicit table affects output", Botan::hex_encode(alternate_output) != Botan::hex_encode(expected));
+   const auto legacy_empty = Botan::hex_decode("981e5f3ca30c841487830f84fb433e13ac1101569b9c13584ac483234cd656c0");
+   const auto original_empty = Botan::hex_decode("3f25bc1fbbce27ca10fb1958f319473ae7e17482c3b53ecf47a7e2de8aabe4c8");
+   Botan::OZMST285_Alg2_Explicit legacy(table, false);
+   Botan::OZMST285_Alg2_Explicit original(table);
+   auto legacy_copy = legacy.copy_state();
+   auto legacy_fresh = legacy.new_object();
+   result.test_bin_eq("original empty rule", original.final(), original_empty);
+   result.test_bin_eq("legacy empty rule", legacy.final(), legacy_empty);
+   result.test_bin_eq("legacy copy", legacy_copy->final(), legacy_empty);
+   result.test_bin_eq("legacy new object", legacy_fresh->final(), legacy_empty);
+   legacy.update("discard");
+   legacy.clear();
+   result.test_bin_eq("legacy clear", legacy.final(), legacy_empty);
+   legacy.update(message);
+   result.test_bin_eq("nonempty legacy", legacy.final(), alternate_output);
    return result;
 }
 

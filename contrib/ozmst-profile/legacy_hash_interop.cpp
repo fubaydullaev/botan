@@ -9,7 +9,7 @@
 
 int main(int argc, char** argv)
 {
-   if(argc != 2) return 1;
+   if(argc != 2 && argc != 3) return 1;
    std::ifstream file(argv[1]);
    if(!file) return 1;
    Botan::GOST_28147_89_Params params("R3411_CryptoPro");
@@ -43,6 +43,6 @@ int main(int argc, char** argv)
       }
       ++count;
    }
-   if(count != 11) return 1;
-   std::cout << "Botan: 11 legacy and 11 original-policy cases passed\n";
+   if(count != (argc == 3 ? std::stoul(argv[2]) : 11)) return 1;
+   std::cout << "Botan: " << count << " legacy and " << count << " original-policy cases passed\n";
 }

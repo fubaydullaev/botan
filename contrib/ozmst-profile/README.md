@@ -490,7 +490,7 @@ pcurves_generic, rsa, ecdsa, emsa_pkcs1, emsa_pssr and sha2_64 modules enabled. 
 directory's public and internal includes, compile and run:
 
     g++ -std=c++20 -I/path/to/build/include/public -I/path/to/build/include/internal botan_native_pkix.cpp /path/to/libbotan-3.a -o botan-native-pkix.exe
-    ./botan-native-pkix.exe multi-cases.vec pkix.vec botan-delta.vec
+    ./botan-native-pkix.exe multi-cases.vec pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec
 
 On Windows, link ws2_32, bcrypt, crypt32, advapi32 and userenv as required
 by the Botan build. The delta corpus can be regenerated using
@@ -500,10 +500,44 @@ prepare_botan_delta.py and the public native digest/signature companion:
 
 The standalone test matrix accepted 40 complete-CRL paths, 20 delta hold releases, and 20 permitted DNS name cases. It rejected 80 revoked/tampered/untrusted paths, 180 invalid delta cases, and 40 excluded/out-of-scope DNS names. The native name-constraint engine processed the original OZmSt-signed certificates.
 
-This standalone implementation processes direct complete/delta CRLs
-with full reason coverage. Delegated indirect CRLs, partial reason-mask
-accumulation, and general certificate-policy-tree processing need
-separate native implementation. The caller supplies the public test
+This standalone implementation processes direct complete/delta CRLs with full reason coverage. Delegated indirect CRLs and partial reason-mask accumulation remain separate native work. The caller supplies the public test
 profile and trusted path. No national parameter assignment is inferred.
 The expanded Botan 3.15.0 build also passed all 32,472 selected existing X.509 and OZmSt tests.
 References: https://www.rfc-editor.org/rfc/rfc5280 and https://www.rfc-editor.org/rfc/rfc9618.html
+
+## Standalone certificate policy validation
+
+Botan now processes the standard certificate policy mappings, constraints
+and inhibit-anyPolicy extensions and validates their ASN.1 contents.
+The RFC 9618 directed policy graph keeps one node per OID at each depth;
+parents are shared and dead branches are ignored when calculating the
+authority-constrained policy set. A caller may specify initial policy
+OIDs and explicit-policy, mapping-inhibition and anyPolicy-inhibition
+options with Path_Validation_Options::with_certificate_policies. For an
+authenticated path, PKIX::certificate_policies returns the constrained
+OID set or failure. It does not return policy qualifiers. The decoder
+recognizes standard CPS URI and UserNotice qualifier syntax, preserves
+decoded policy DER and rejects unknown critical qualifiers.
+
+The native OZmst suite now also processes the existing 280 signed
+policy-case paths: 60 accepted and 100 rejected policy/DNS cases, plus
+120 paths whose certificate policies are valid before the separately
+tested revocation decision. Deep signed paths with ten levels of
+64 many-to-many mappings each passed eight positive and twelve negative
+checks, including exact authority/user-policy sets, forbidden mapping,
+wrong initial policy and tampered certificate. Regenerate these public
+stress fixtures with:
+
+    python -B prepare_botan_policy_stress.py --digest /path/to/ozmst-digest.dll --signer /path/to/ozmst286.dll --output botan-policy-stress.vec
+
+The native NIST suite additionally covers 120 policy combinations with
+decisions independently recorded from OpenSSL. The historical SHA-1/RSA
+fixture trust settings are confined to that test. Existing BSI, NIST
+and malformed constraint expectations were updated from the old
+unsupported-policy errors to their verified outcomes. All 32,593
+selected upstream X.509/OZmst regression checks passed.
+
+Synthetic OZmst mappings remain caller-selected. Delegated indirect
+CRLs, partial reason-mask accumulation and production profile discovery
+remain pending. See https://www.rfc-editor.org/rfc/rfc9618.html and
+https://www.rfc-editor.org/rfc/rfc5280.

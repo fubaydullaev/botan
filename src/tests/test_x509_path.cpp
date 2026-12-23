@@ -285,7 +285,6 @@ std::vector<Test::Result> NIST_Path_Validation_Tests::run_with_restrictions(
    * https://csrc.nist.gov/projects/pki-testing/x-509-path-validation-test-suite
    *
    * Known Failures/Problems:
-   *  - Policy extensions are not implemented, so we skip tests #34-#53.
    *  - Tests #75 and #76 are skipped as they make use of relatively
    *    obscure CRL extensions which are not supported.
    */
@@ -336,6 +335,49 @@ std::vector<Test::Result> NIST_Path_Validation_Tests::run_with_restrictions(
 }
 
 BOTAN_REGISTER_TEST("x509", "x509_path_nist", NIST_Path_Validation_Tests);
+class NIST_Certificate_Policy_Tests final : public Test {
+   public:
+      std::vector<Test::Result> run() override {
+         Test::Result result("NIST certificate policy graph cross-check");
+         if(!Botan::has_filesystem_impl()) {
+            return {Test::Result::Note("NIST certificate policy", "Skipping without filesystem")};
+         }
+         std::ifstream input(Test::data_file("x509/nist/policy-crosscheck.vec"));
+         if(!input) {
+            throw Test_Error("Missing policy cross-check corpus");
+         }
+         const Botan::X509_Certificate root(Test::data_file("x509/nist/root.crt"));
+         Botan::Certificate_Store_In_Memory trusted(root);
+         const auto at = Botan::calendar_point(2018, 4, 1, 9, 30, 33).to_std_timepoint();
+         std::string line;
+         size_t cases = 0;
+         while(std::getline(input, line)) {
+            if(line.empty() || line[0] == '#') continue;
+            const auto fields = split_on(line, '|');
+            if(fields.size() != 7) throw Test_Error("Invalid policy cross-check record");
+            const std::string base = "x509/nist/" + fields[0];
+            std::vector<Botan::X509_Certificate> certs{Botan::X509_Certificate(Test::data_file(base + "/end.crt"))};
+            for(const auto& file : Test::files_in_data_dir(base)) {
+               if(file.ends_with(".crt") && !file.ends_with("end.crt")) {
+                  certs.emplace_back(file);
+               }
+            }
+            Botan::Certificate_Policy_Options options{{Botan::OID(fields[2])}, fields[3] == "1",
+                                                      fields[4] == "1", fields[5] == "1"};
+            const auto policy = Botan::Path_Validation_Options()
+               .with_minimum_key_strength(0).with_trusted_hash("SHA-1").with_certificate_policies(options);
+            const auto validation = Botan::x509_path_validate(certs, policy, trusted, "",
+                                      Botan::Usage_Type::UNSPECIFIED, at);
+            result.test_bool_eq(fields[0] + " " + fields[1] + " (" + validation.result_string() + ")",
+                                validation.successful_validation(), fields[6] == "1");
+            ++cases;
+         }
+         result.test_is_true("Policy case inventory", cases == 120);
+         return {result};
+      }
+};
+
+BOTAN_REGISTER_TEST("x509", "x509_policy_graph_nist", NIST_Certificate_Policy_Tests);
 
 class Extended_Path_Validation_Tests final : public Test {
    public:

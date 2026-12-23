@@ -32,6 +32,14 @@ namespace Botan {
 */
 typedef std::vector<std::set<Certificate_Status_Code>> CertificatePathStatusCodes;
 
+/** RFC 5280 inputs for certificate policy processing. Empty initial policies mean anyPolicy. */
+struct BOTAN_PUBLIC_API(3, 15) Certificate_Policy_Options {
+   std::set<OID> initial_policies;
+   bool require_explicit_policy = false;
+   bool inhibit_policy_mapping = false;
+   bool inhibit_any_policy = false;
+};
+
 /**
 * The policy applied during PKIX path validation
 *
@@ -75,6 +83,9 @@ class BOTAN_PUBLIC_API(3, 15) Path_Validation_Policy /* NOLINT(*-special-member-
       * Throw a decoding error or return nullptr if the key cannot be decoded.
       */
       virtual std::unique_ptr<Public_Key> public_key_for(const X509_Certificate& cert) const;
+
+      /** Certificate policy inputs, with no caller restrictions by default. */
+      virtual Certificate_Policy_Options certificate_policy_options() const;
 
       /**
       * @return whether revocation information is required. Default is false
@@ -139,6 +150,10 @@ class BOTAN_PUBLIC_API(3, 15) Path_Validation_Options final : public Path_Valida
       * Require revocation information for the end entity certificate
       */
       Path_Validation_Options with_required_revocation_information(bool required = true) const;
+
+      /** Configure certificate policy inputs for RFC 5280/9618 validation. */
+      Path_Validation_Options with_certificate_policies(Certificate_Policy_Options options) const;
+      Certificate_Policy_Options certificate_policy_options() const override;
 
       /**
       * Require revocation information for all intermediate CA certificates,
@@ -227,6 +242,7 @@ class BOTAN_PUBLIC_API(3, 15) Path_Validation_Options final : public Path_Valida
       bool accept_ocsp_softfail() const override;
 
    private:
+      Certificate_Policy_Options m_certificate_policy_options;
       std::optional<bool> m_require_revocation_information;
       std::optional<bool> m_ocsp_all_intermediates;
       std::optional<std::chrono::seconds> m_max_ocsp_age;
@@ -650,6 +666,17 @@ Certificate_Status_Code BOTAN_PUBLIC_API(2, 0)
                           const X509_Certificate& end_entity,
                           const std::vector<X509_Certificate>& end_entity_extra,
                           std::optional<size_t> max_paths = std::nullopt);
+
+/**
+* Evaluate certificate policy OIDs on an authenticated, leaf-first path.
+* Returns nullopt when explicit policy processing fails. Otherwise returns
+* the constrained policy OID set, which may be empty when explicit policy
+* is not required. Policy qualifiers are not returned. The trust anchor
+* is excluded as specified by RFC 5280 and RFC 9618.
+*/
+std::optional<std::set<OID>> BOTAN_PUBLIC_API(3, 15)
+   certificate_policies(const std::vector<X509_Certificate>& cert_path,
+                        const Certificate_Policy_Options& options);
 
 /**
 * Check the certificate chain, but not any revocation data

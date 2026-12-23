@@ -94,6 +94,7 @@ enum class Certificate_Status_Code : uint16_t {
    CRL_HAS_UNKNOWN_CRITICAL_EXTENSION = 4015,
    TN_AUTH_LIST_ERROR = 4016,
    CRL_INVALID_DELTA = 4017,
+   CERT_POLICY_ERROR = 4018,
 
    // OCSP errors
    OCSP_SIGNATURE_ERROR = 4501,

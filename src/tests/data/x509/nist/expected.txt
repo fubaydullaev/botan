@@ -77,12 +77,10 @@ test74:Verified
 # end entity, so the chain fails NO_REVOCATION_DATA.
 test76:No revocation data
 
-# Following answers are incorrect:
-
-# test45/test46/test47: Wrong results due to not supporting policies
-test45:Verified
+# Certificate policy constraints, checked against OpenSSL with initial anyPolicy.
+test45:Certificate policy validation failed
 test46:Verified
-test47:Verified
+test47:Certificate policy validation failed
 
 # Delta CRL with no base CRL: the delta CRL Indicator extension is critical and
 # not processed, so the CRL is unusable.

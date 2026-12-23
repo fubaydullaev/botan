@@ -101,6 +101,8 @@ const char* to_string(Certificate_Status_Code code) {
          return "noRevAvail extension used in an invalid manner";
       case Certificate_Status_Code::INVALID_OCSP_NOCHECK:
          return "Invalid use of OCSP NoCheck extension";
+      case Certificate_Status_Code::CERT_POLICY_ERROR:
+         return "Certificate policy validation failed";
       case Certificate_Status_Code::CRL_INVALID_DELTA:
          return "Invalid or incompatible delta CRL";
       case Certificate_Status_Code::CRL_HAS_UNKNOWN_CRITICAL_EXTENSION:

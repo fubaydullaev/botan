@@ -113,6 +113,8 @@ class ExplicitPolicy final : public Botan::Path_Validation_Policy {
       bool hash_is_trusted(std::string_view name) const override {
          return name=="OZMST285-ALG2-EXPLICIT" || Path_Validation_Policy::hash_is_trusted(name);
       }
+      Botan::Certificate_Policy_Options options;
+      Botan::Certificate_Policy_Options certificate_policy_options() const override { return options; }
       bool require_self_signed_trust_anchors() const override { return false; }
       bool require_revocation_information() const override { return true; }
       bool ocsp_all_intermediates() const override { return true; }
@@ -182,9 +184,87 @@ static void delta_tests(const ExplicitPolicy& policy,const std::string& file) {
    std::cout<<"Standalone Botan DNS name constraints: "<<name_accepted<<" accepted, "<<name_rejected<<" rejected\n";
 }
 
+static void policy_tests(ExplicitPolicy& policy,const std::string& file) {
+   using Code=Botan::Certificate_Status_Code;
+   const auto at=std::chrono::system_clock::from_time_t(1797897600);
+   const Botan::OID initial("1.3.6.1.4.1.32473.1");
+   std::ifstream input(file);
+   std::string line;
+   int accepted=0,rejected=0,revocation_paths=0;
+   while(std::getline(input,line)) {
+      const auto f=split(line);
+      check(f.size()>=10,"Invalid policy fixture");
+      policy.options={ {initial}, f[2]=="true", f[3]=="true", f[4]=="true" };
+      const std::vector<Botan::X509_Certificate> path{cert(f[9]),cert(f[8]),cert(f[7])};
+      const auto status=Botan::PKIX::overall_status(Botan::PKIX::check_chain(
+         path,at,"",Botan::Usage_Type::UNSPECIFIED,policy));
+      const bool revocation_case=f[5]=="true";
+      if(revocation_case) {
+         check(status==Code::VERIFIED,"Policy check rejected an otherwise valid revocation case");
+         revocation_paths++;
+         continue;
+      }
+      const bool expected=f[1]=="true";
+      if(expected) {
+         if(status!=Code::VERIFIED) throw std::runtime_error(f[0]+": unexpectedly rejected with "+std::to_string(static_cast<int>(status)));
+         const auto valid=Botan::PKIX::certificate_policies(path,policy.options);
+         check(valid && valid->contains(initial),"Missing expected policy output");
+         accepted++;
+      } else {
+         const auto wanted=(f[0]=="excluded DNS"||f[0]=="outside DNS") ? Code::NAME_CONSTRAINT_ERROR : Code::CERT_POLICY_ERROR;
+         if(status!=wanted) throw std::runtime_error(f[0]+": wrong rejection "+std::to_string(static_cast<int>(status)));
+         rejected++;
+      }
+   }
+   check(accepted==60&&rejected==100&&revocation_paths==120,"Wrong certificate policy inventory");
+   std::cout<<"Botan policy graph: "<<accepted<<" accepted, "<<rejected<<" rejected; "<<revocation_paths
+            <<" revocation-case paths correctly pass certificate policy checks\n";
+   policy.options={};
+}
+
+static void stress_tests(ExplicitPolicy& policy,const std::string& file) {
+   using Code=Botan::Certificate_Status_Code;
+   const auto at=std::chrono::system_clock::from_time_t(1797897600);
+   const Botan::OID selected("1.3.6.1.4.1.32473.99.1.1");
+   const Botan::OID unrelated("1.3.6.1.4.1.32473.99.99.1");
+   std::ifstream input(file);
+   std::string line;
+   size_t accepted=0,rejected=0;
+   while(std::getline(input,line)) {
+      const auto fields=split(line);
+      check(fields.size()==12,"Invalid deep policy path");
+      std::vector<Botan::X509_Certificate> path;
+      for(const auto& field:fields) path.push_back(cert(field));
+      auto validate=[&] {
+         return Botan::PKIX::overall_status(Botan::PKIX::check_chain(
+            path,at,"",Botan::Usage_Type::UNSPECIFIED,policy));
+      };
+      policy.options={{},true,false,false};
+      check(validate()==Code::VERIFIED,"Many-to-many policy graph rejected");
+      const auto all=Botan::PKIX::certificate_policies(path,policy.options);
+      check(all && all->size()==8 && all->contains(selected),"Unexpected authority policies");
+      accepted++;
+      policy.options={{selected},true,false,false};
+      check(validate()==Code::VERIFIED,"Explicit initial policy rejected");
+      const auto selected_set=Botan::PKIX::certificate_policies(path,policy.options);
+      check(selected_set && *selected_set==std::set<Botan::OID>{selected},"Unexpected constrained policies");
+      accepted++;
+      policy.options.inhibit_policy_mapping=true;
+      check(validate()==Code::CERT_POLICY_ERROR,"Inhibited deep mapping accepted");rejected++;
+      policy.options={{unrelated},true,false,false};
+      check(validate()==Code::CERT_POLICY_ERROR,"Unrelated initial policy accepted");rejected++;
+      policy.options={{selected},true,false,false};
+      path[3]=cert(tamper(fields[3]));
+      check(validate()==Code::SIGNATURE_ERROR,"Tampered deep path accepted");rejected++;
+   }
+   check(accepted==8&&rejected==12,"Wrong stress inventory");
+   std::cout<<"Deep policy graph: "<<accepted<<" accepted, "<<rejected<<" rejected\n";
+   policy.options={};
+}
+
 int main(int argc,char** argv) {
    try {
-      check(argc==4,"Usage: multi-cases.vec pkix.vec botan-delta.vec");
+      check(argc==6,"Usage: multi-cases.vec pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec");
       ExplicitPolicy policy(argv[1]);
       std::ifstream input(argv[2]);
       std::string line;
@@ -209,6 +289,8 @@ int main(int argc,char** argv) {
       check(accepted==40&&rejected==80,"Wrong native Botan result inventory");
       std::cout<<"Standalone Botan PKIX direct CRL: "<<accepted<<" accepted, "<<rejected<<" rejected\n";
       delta_tests(policy,argv[3]);
+      policy_tests(policy,argv[4]);
+      stress_tests(policy,argv[5]);
       return 0;
    } catch(const std::exception& e) { std::cerr<<e.what()<<"\n";return 1; }
 }

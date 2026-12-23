@@ -164,7 +164,7 @@ ipv6-permitted-outside-invalid:Certificate does not pass name constraint
 ipv6-permitted-valid:Verified
 issuer-alt-name-outside-dns-permit-valid:Verified
 issuer-name-mismatch-invalid:Certificate issuer not found
-malformed-policy-constraints-invalid:Unknown critical extension encountered
+malformed-policy-constraints-invalid:Certificate extension encoding error
 multi-ca-excluded-at-leaf-issuer-invalid:Certificate does not pass name constraint
 multi-ca-permit-and-exclude-overlap-invalid:Certificate does not pass name constraint
 multi-ca-permit-for-unused-name-form-valid:Verified

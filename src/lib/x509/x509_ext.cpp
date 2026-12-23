@@ -83,10 +83,16 @@ std::unique_ptr<Certificate_Extension> extension_from_oid(const OID& oid) {
             return make_extension<Cert_Extension::CRL_Distribution_Points>(oid);
          case 32:
             return make_extension<Cert_Extension::Certificate_Policies>(oid);
+         case 33:
+            return make_extension<Cert_Extension::Policy_Mappings>(oid);
          case 35:
             return make_extension<Cert_Extension::Authority_Key_ID>(oid);
+         case 36:
+            return make_extension<Cert_Extension::Policy_Constraints>(oid);
          case 37:
             return make_extension<Cert_Extension::Extended_Key_Usage>(oid);
+         case 54:
+            return make_extension<Cert_Extension::Inhibit_Any_Policy>(oid);
          case 56:
             return make_extension<Cert_Extension::NoRevocationAvailable>(oid);
       }
@@ -856,22 +862,81 @@ namespace {
 /*
 * A policy specifier
 */
+void decode_display_text(BER_Decoder& decoder) {
+   ASN1_String text;
+   decoder.decode(text);
+   const auto kind = text.tagging();
+   if(text.value().empty() || (kind != ASN1_Type::Utf8String && kind != ASN1_Type::Ia5String &&
+       kind != ASN1_Type::VisibleString && kind != ASN1_Type::BmpString)) {
+      throw Decoding_Error("Invalid policy DisplayText");
+   }
+}
+
+void decode_user_notice(BER_Decoder& decoder) {
+   auto notice = decoder.start_sequence();
+   if(notice.peek_next_object().is_a(ASN1_Type::Sequence, ASN1_Class::Constructed)) {
+      auto reference = notice.start_sequence();
+      decode_display_text(reference);
+      auto numbers = reference.start_sequence();
+      while(numbers.more_items()) {
+         BigInt number;
+         numbers.decode(number);
+      }
+      numbers.end_cons().end_cons();
+   }
+   if(notice.more_items()) {
+      decode_display_text(notice);
+   }
+   notice.end_cons();
+}
+
 class Policy_Information final : public ASN1_Object {
    public:
       Policy_Information() = default;
-
       explicit Policy_Information(const OID& oid) : m_oid(oid) {}
-
       const OID& oid() const { return m_oid; }
+      bool unknown_qualifier() const { return m_unknown_qualifier; }
 
-      void encode_into(DER_Encoder& codec) const override { codec.start_sequence().encode(m_oid).end_cons(); }
+      void encode_into(DER_Encoder& codec) const override {
+         codec.start_sequence().encode(m_oid).end_cons();
+      }
 
       void decode_from(BER_Decoder& codec) override {
-         codec.start_sequence().decode(m_oid).discard_remaining().end_cons();
+         auto policy = codec.start_sequence();
+         policy.decode(m_oid);
+         if(policy.more_items()) {
+            auto qualifiers = policy.start_sequence();
+            if(!qualifiers.more_items()) {
+               throw Decoding_Error("Empty policy qualifier list");
+            }
+            while(qualifiers.more_items()) {
+               auto qualifier = qualifiers.start_sequence();
+               OID id;
+               qualifier.decode(id);
+               if(id == OID("1.3.6.1.5.5.7.2.1")) {
+                  ASN1_String cps;
+                  qualifier.decode(cps);
+                  if(cps.tagging() != ASN1_Type::Ia5String || !URI::from_string(cps.value())) {
+                     throw Decoding_Error("Invalid policy CPS URI");
+                  }
+               } else if(id == OID("1.3.6.1.5.5.7.2.2")) {
+                  decode_user_notice(qualifier);
+               } else {
+                  if(!qualifier.get_next_object().is_set() || m_oid == OID("2.5.29.32.0")) {
+                     throw Decoding_Error("Invalid policy qualifier");
+                  }
+                  m_unknown_qualifier = true;
+               }
+               qualifier.end_cons();
+            }
+            qualifiers.end_cons();
+         }
+         policy.end_cons();
       }
 
    private:
       OID m_oid;
+      bool m_unknown_qualifier = false;
 };
 
 bool policy_oids_have_duplicate(const std::vector<OID>& oids) {
@@ -893,6 +958,9 @@ Certificate_Policies::Certificate_Policies(const std::vector<OID>& oids) :
 * Encode the extension
 */
 std::vector<uint8_t> Certificate_Policies::encode_inner() const {
+   if(!m_encoded.empty()) {
+      return m_encoded;
+   }
    std::vector<Policy_Information> policies;
 
    policies.reserve(m_oids.size());
@@ -917,13 +985,16 @@ void Certificate_Policies::decode_inner(const std::vector<uint8_t>& in) {
       throw Decoding_Error("CertificatePolicies extension must contain at least one PolicyInformation");
    }
    m_oids.clear();
+   m_has_unknown_qualifier = false;
    for(const auto& policy : policies) {
       m_oids.push_back(policy.oid());
+      m_has_unknown_qualifier |= policy.unknown_qualifier();
    }
    m_has_duplicate = policy_oids_have_duplicate(m_oids);
+   m_encoded = in;
 }
 
-void Certificate_Policies::validate(const X509_Certificate& /*subject*/,
+void Certificate_Policies::validate(const X509_Certificate& subject,
                                     const std::optional<X509_Certificate>& /*issuer*/,
                                     const std::vector<X509_Certificate>& /*cert_path*/,
                                     std::vector<std::set<Certificate_Status_Code>>& cert_status,
@@ -931,6 +1002,56 @@ void Certificate_Policies::validate(const X509_Certificate& /*subject*/,
    if(m_has_duplicate) {
       cert_status.at(pos).insert(Certificate_Status_Code::DUPLICATE_CERT_POLICY);
    }
+   if(m_has_unknown_qualifier && subject.v3_extensions().critical_extension_set(static_oid())) {
+      cert_status.at(pos).insert(Certificate_Status_Code::UNKNOWN_CRITICAL_EXTENSION);
+   }
+}
+
+void Policy_Mappings::decode_inner(const std::vector<uint8_t>& in) {
+   const OID any_policy("2.5.29.32.0");
+   std::map<OID, std::set<OID>> mappings;
+   BER_Decoder decoder(in, BER_Decoder::Limits::DER());
+   auto sequence = decoder.start_sequence();
+   while(sequence.more_items()) {
+      OID issuer, subject;
+      sequence.start_sequence().decode(issuer).decode(subject).end_cons();
+      if(issuer == any_policy || subject == any_policy) {
+         throw Decoding_Error("PolicyMappings must not map anyPolicy");
+      }
+      mappings[issuer].insert(subject);
+   }
+   sequence.end_cons().verify_end();
+   if(mappings.empty()) {
+      throw Decoding_Error("Empty PolicyMappings");
+   }
+   m_mappings = std::move(mappings);
+   m_encoded = in;
+}
+
+void Policy_Constraints::decode_inner(const std::vector<uint8_t>& in) {
+   std::optional<BigInt> require_explicit, inhibit_mapping;
+   BER_Decoder(in, BER_Decoder::Limits::DER()).start_sequence()
+      .decode_optional(require_explicit, ASN1_Type(0), ASN1_Class::ContextSpecific)
+      .decode_optional(inhibit_mapping, ASN1_Type(1), ASN1_Class::ContextSpecific)
+      .end_cons().verify_end();
+   if((!require_explicit && !inhibit_mapping) ||
+      (require_explicit && require_explicit->is_negative()) ||
+      (inhibit_mapping && inhibit_mapping->is_negative())) {
+      throw Decoding_Error("Invalid PolicyConstraints");
+   }
+   m_explicit = require_explicit;
+   m_inhibit_mapping = inhibit_mapping;
+   m_encoded = in;
+}
+
+void Inhibit_Any_Policy::decode_inner(const std::vector<uint8_t>& in) {
+   BigInt skip;
+   BER_Decoder(in, BER_Decoder::Limits::DER()).decode(skip).verify_end();
+   if(skip.is_negative()) {
+      throw Decoding_Error("Negative InhibitAnyPolicy");
+   }
+   m_skip = std::move(skip);
+   m_encoded = in;
 }
 
 namespace {

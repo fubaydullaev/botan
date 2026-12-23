@@ -16,6 +16,7 @@
 #include <botan/telephone_number.h>
 
 #include <array>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -366,7 +367,73 @@ class BOTAN_PUBLIC_API(2, 0) Certificate_Policies final : public Certificate_Ext
       void decode_inner(const std::vector<uint8_t>& in) override;
 
       std::vector<OID> m_oids;
+      std::vector<uint8_t> m_encoded;
       bool m_has_duplicate = false;
+      bool m_has_unknown_qualifier = false;
+};
+
+/** RFC 5280 policy mappings. */
+class BOTAN_PUBLIC_API(3, 15) Policy_Mappings final : public Certificate_Extension {
+   public:
+      std::unique_ptr<Certificate_Extension> copy() const override {
+         return std::make_unique<Policy_Mappings>(*this);
+      }
+      static OID static_oid() { return OID({2, 5, 29, 33}); }
+      OID oid_of() const override { return static_oid(); }
+      const std::map<OID, std::set<OID>>& mappings() const { return m_mappings; }
+   private:
+      std::string oid_name() const override { return "X509v3.PolicyMappings"; }
+      bool is_appropriate_context(Extension_Context context) const override {
+         return context == Extension_Context::Certificate;
+      }
+      bool should_encode() const override { return !m_encoded.empty(); }
+      std::vector<uint8_t> encode_inner() const override { return m_encoded; }
+      void decode_inner(const std::vector<uint8_t>& in) override;
+      std::map<OID, std::set<OID>> m_mappings;
+      std::vector<uint8_t> m_encoded;
+};
+
+/** RFC 5280 policy constraints. Counts are nonnegative ASN.1 integers. */
+class BOTAN_PUBLIC_API(3, 15) Policy_Constraints final : public Certificate_Extension {
+   public:
+      std::unique_ptr<Certificate_Extension> copy() const override {
+         return std::make_unique<Policy_Constraints>(*this);
+      }
+      static OID static_oid() { return OID({2, 5, 29, 36}); }
+      OID oid_of() const override { return static_oid(); }
+      const std::optional<BigInt>& require_explicit_policy() const { return m_explicit; }
+      const std::optional<BigInt>& inhibit_policy_mapping() const { return m_inhibit_mapping; }
+   private:
+      std::string oid_name() const override { return "X509v3.PolicyConstraints"; }
+      bool is_appropriate_context(Extension_Context context) const override {
+         return context == Extension_Context::Certificate;
+      }
+      bool should_encode() const override { return !m_encoded.empty(); }
+      std::vector<uint8_t> encode_inner() const override { return m_encoded; }
+      void decode_inner(const std::vector<uint8_t>& in) override;
+      std::optional<BigInt> m_explicit, m_inhibit_mapping;
+      std::vector<uint8_t> m_encoded;
+};
+
+/** RFC 5280 inhibition of the anyPolicy identifier. */
+class BOTAN_PUBLIC_API(3, 15) Inhibit_Any_Policy final : public Certificate_Extension {
+   public:
+      std::unique_ptr<Certificate_Extension> copy() const override {
+         return std::make_unique<Inhibit_Any_Policy>(*this);
+      }
+      static OID static_oid() { return OID({2, 5, 29, 54}); }
+      OID oid_of() const override { return static_oid(); }
+      const BigInt& skip_certs() const { return m_skip; }
+   private:
+      std::string oid_name() const override { return "X509v3.InhibitAnyPolicy"; }
+      bool is_appropriate_context(Extension_Context context) const override {
+         return context == Extension_Context::Certificate;
+      }
+      bool should_encode() const override { return !m_encoded.empty(); }
+      std::vector<uint8_t> encode_inner() const override { return m_encoded; }
+      void decode_inner(const std::vector<uint8_t>& in) override;
+      BigInt m_skip;
+      std::vector<uint8_t> m_encoded;
 };
 
 /**

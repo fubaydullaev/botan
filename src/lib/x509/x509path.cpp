@@ -343,6 +343,189 @@ class CertificatePathBuilder final {
 /*
 * PKIX path validation
 */
+namespace {
+
+struct Policy_Node {
+   std::set<OID> expected;
+   std::set<OID> parents;
+};
+using Policy_Level = std::map<OID, Policy_Node>;
+
+Policy_Level next_policy_level(const Policy_Level& previous,
+                               const std::vector<OID>& asserted,
+                               const OID& any_policy,
+                               bool allow_any) {
+   std::map<OID, std::set<OID>> expectations;
+   for(const auto& [id, node] : previous) {
+      for(const auto& expected : node.expected) {
+         expectations[expected].insert(id);
+      }
+   }
+
+   Policy_Level current;
+   for(const auto& policy : asserted) {
+      if(policy == any_policy) {
+         continue;
+      }
+      if(auto p = expectations.find(policy); p != expectations.end()) {
+         current.emplace(policy, Policy_Node{{policy}, p->second});
+      } else if(previous.contains(any_policy)) {
+         current.emplace(policy, Policy_Node{{policy}, {any_policy}});
+      }
+   }
+   if(allow_any && std::find(asserted.begin(), asserted.end(), any_policy) != asserted.end()) {
+      for(const auto& [id, parents] : expectations) {
+         current.try_emplace(id, Policy_Node{{id}, parents});
+      }
+   }
+   return current;
+}
+
+void apply_policy_mappings(Policy_Level& level,
+                           const Cert_Extension::Policy_Mappings& mappings,
+                           const OID& any_policy,
+                           bool permitted) {
+   for(const auto& [issuer, subjects] : mappings.mappings()) {
+      if(!permitted) {
+         level.erase(issuer);
+      } else if(auto node = level.find(issuer); node != level.end()) {
+         node->second.expected = subjects;
+      } else if(level.contains(any_policy)) {
+         level.emplace(issuer, Policy_Node{subjects, {any_policy}});
+      }
+   }
+}
+
+void limit_policy_counter(size_t& counter, const BigInt& limit) {
+   // Path depths are bounded. A large skipCerts value leaves the counter unchanged.
+   if(limit.bits() <= sizeof(size_t) * 8 && limit < BigInt(counter)) {
+      size_t value = 0;
+      for(size_t bit = limit.bits(); bit > 0; --bit) {
+         value = (value << 1) | static_cast<size_t>(limit.get_bit(bit - 1));
+      }
+      counter = value;
+   }
+}
+
+// Only nodes with a descendant at the final depth contribute to the result.
+// Each level has one node per OID, preventing exponential policy-tree growth.
+std::set<OID> constrained_policies(const std::vector<Policy_Level>& graph,
+                                   const std::set<OID>& initial,
+                                   const OID& any_policy) {
+   if(graph.empty() || graph.back().empty()) {
+      return {};
+   }
+   std::set<OID> reachable, authority;
+   for(const auto& [id, node] : graph.back()) {
+      reachable.insert(id);
+   }
+   if(reachable.contains(any_policy)) {
+      authority.insert(any_policy);
+   }
+   for(size_t depth = graph.size() - 1; depth > 0; --depth) {
+      std::set<OID> parents;
+      for(const auto& id : reachable) {
+         const auto& node = graph[depth].at(id);
+         if(id != any_policy && node.parents.size() == 1 && node.parents.contains(any_policy)) {
+            authority.insert(id);
+         }
+         parents.insert(node.parents.begin(), node.parents.end());
+      }
+      reachable = std::move(parents);
+   }
+   if(initial.empty() || initial.contains(any_policy)) {
+      return authority;
+   }
+   if(authority.contains(any_policy)) {
+      return initial;
+   }
+   std::set<OID> result;
+   std::set_intersection(authority.begin(), authority.end(), initial.begin(), initial.end(),
+                         std::inserter(result, result.end()));
+   return result;
+}
+
+}  // namespace
+
+std::optional<std::set<OID>> PKIX::certificate_policies(const std::vector<X509_Certificate>& cert_path,
+                                                        const Certificate_Policy_Options& options) {
+   if(cert_path.empty()) {
+      throw Invalid_Argument("Certificate policy path is empty");
+   }
+   const OID any_policy("2.5.29.32.0");
+   const size_t n = cert_path.size() - 1;
+   size_t explicit_policy = options.require_explicit_policy ? 0 : n + 1;
+   size_t policy_mapping = options.inhibit_policy_mapping ? 0 : n + 1;
+   size_t inhibit_any = options.inhibit_any_policy ? 0 : n + 1;
+   std::vector<Policy_Level> graph{{{any_policy, Policy_Node{{any_policy}, {}}}}};
+
+   // Process the authenticated path from the trust anchor towards the target.
+   for(size_t depth = 1; depth <= n; ++depth) {
+      const auto& cert = cert_path[n - depth];
+      const auto& extensions = cert.v3_extensions();
+      const auto* policies = extensions.get_extension_object_as<Cert_Extension::Certificate_Policies>();
+      const auto* mappings = extensions.get_extension_object_as<Cert_Extension::Policy_Mappings>();
+      const auto* constraints = extensions.get_extension_object_as<Cert_Extension::Policy_Constraints>();
+      const auto* inhibit = extensions.get_extension_object_as<Cert_Extension::Inhibit_Any_Policy>();
+      // Recognized extensions with invalid encodings must not silently become absent.
+      if((extensions.extension_set(Cert_Extension::Certificate_Policies::static_oid()) && !policies) ||
+         (extensions.extension_set(Cert_Extension::Policy_Mappings::static_oid()) && !mappings) ||
+         (extensions.extension_set(Cert_Extension::Policy_Constraints::static_oid()) && !constraints) ||
+         (extensions.extension_set(Cert_Extension::Inhibit_Any_Policy::static_oid()) && !inhibit)) {
+         return std::nullopt;
+      }
+      const bool self_issued = cert.subject_dn() == cert.issuer_dn();
+      const bool final = depth == n;
+      Policy_Level level;
+      if(policies && !graph.back().empty()) {
+         const auto& oids = policies->get_policy_oids();
+         if(std::set<OID>(oids.begin(), oids.end()).size() != oids.size()) {
+            return std::nullopt;
+         }
+         level = next_policy_level(graph.back(), oids, any_policy, inhibit_any > 0 || (!final && self_issued));
+      }
+      if(explicit_policy == 0 && level.empty()) {
+         return std::nullopt;
+      }
+      if(!final && mappings) {
+         apply_policy_mappings(level, *mappings, any_policy, policy_mapping > 0);
+      }
+      graph.push_back(std::move(level));
+
+      if(final) {
+         if(explicit_policy > 0) {
+            --explicit_policy;
+         }
+         if(constraints && constraints->require_explicit_policy() &&
+            constraints->require_explicit_policy()->is_zero()) {
+            explicit_policy = 0;
+         }
+      } else {
+         if(!self_issued) {
+            if(explicit_policy > 0) --explicit_policy;
+            if(policy_mapping > 0) --policy_mapping;
+            if(inhibit_any > 0) --inhibit_any;
+         }
+         if(constraints) {
+            if(constraints->require_explicit_policy()) {
+               limit_policy_counter(explicit_policy, *constraints->require_explicit_policy());
+            }
+            if(constraints->inhibit_policy_mapping()) {
+               limit_policy_counter(policy_mapping, *constraints->inhibit_policy_mapping());
+            }
+         }
+         if(inhibit) {
+            limit_policy_counter(inhibit_any, inhibit->skip_certs());
+         }
+      }
+   }
+   auto result = constrained_policies(graph, options.initial_policies, any_policy);
+   if(explicit_policy == 0 && result.empty()) {
+      return std::nullopt;
+   }
+   return result;
+}
+
 CertificatePathStatusCodes PKIX::check_chain(const std::vector<X509_Certificate>& cert_path,
                                              std::chrono::system_clock::time_point ref_time,
                                              std::string_view hostname,
@@ -556,6 +739,10 @@ CertificatePathStatusCodes PKIX::check_chain(const std::vector<X509_Certificate>
       if(auto path_len_constraint = subject.path_length_constraint()) {
          max_path_length = std::min(max_path_length, *path_len_constraint);
       }
+   }
+
+   if(!PKIX::certificate_policies(cert_path, restrictions.certificate_policy_options())) {
+      cert_status.front().insert(Certificate_Status_Code::CERT_POLICY_ERROR);
    }
 
    return cert_status;
@@ -1641,6 +1828,20 @@ bool Path_Validation_Policy::key_is_acceptable(const Public_Key& key) const {
 
 std::unique_ptr<Public_Key> Path_Validation_Policy::public_key_for(const X509_Certificate& cert) const {
    return cert.subject_public_key();
+}
+
+Certificate_Policy_Options Path_Validation_Policy::certificate_policy_options() const {
+   return {};
+}
+
+Path_Validation_Options Path_Validation_Options::with_certificate_policies(Certificate_Policy_Options options) const {
+   auto result = *this;
+   result.m_certificate_policy_options = std::move(options);
+   return result;
+}
+
+Certificate_Policy_Options Path_Validation_Options::certificate_policy_options() const {
+   return m_certificate_policy_options;
 }
 
 bool Path_Validation_Policy::require_revocation_information() const {

@@ -58,6 +58,8 @@ def main():
             leaf_tbs = add_extension(chain_tbs(profile,serial,issuer,leaf_subject,point(3),False),
                                      fixture.extension("2.5.29.17",seq(der(130,dns))))
             names.append(fixture.sign_object(profile,2,leaf_tbs).hex())
+        first_scope = fixture.extension("2.5.29.28", seq(der(131, bytes.fromhex("0378"))), True)
+        second_scope = fixture.extension("2.5.29.28", seq(der(131, bytes.fromhex("070780"))), True)
         rows.append("|".join([
             root.hex(), ca.hex(), leaf.hex(), group["crls"][0],
             sign(number=10, reason=6), sign(number=11, base=10, reason=8),
@@ -67,6 +69,8 @@ def main():
             sign(number=11, base=10, reason=8, revocation_time=b"261223000000Z"),
             sign(number=10, reason=8),
             name_ca, *names,
+            sign(number=20, extra=first_scope), sign(number=21, extra=second_scope),
+            sign(number=20, reason=1, extra=first_scope),
         ]))
     if len(rows) != 20:
         raise RuntimeError("Unexpected public fixture inventory")

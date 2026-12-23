@@ -109,6 +109,21 @@ bool X509_CRL::is_revoked(const X509_Certificate& cert) const {
    If the cert wasn't issued by the CRL issuer, it's possible the cert
    is revoked, but not by this CRL. Maybe throw an exception instead?
    */
+   const auto* idp = extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
+   if(idp && idp->indirect_crl()) {
+      // RFC 5280 5.3.3: the first entry inherits the CRL issuer and
+      // subsequent entries inherit the preceding certificateIssuer.
+      auto entry_issuer = issuer_dn();
+      for(const auto& entry : get_revoked()) {
+         if(const auto* issuer = entry.extensions().get_extension_object_as<Cert_Extension::CRL_Certificate_Issuer>()) {
+            entry_issuer = issuer->issuer_dn();
+         }
+         if(entry.serial() == cert.serial() && entry_issuer == cert.issuer_dn()) {
+            return true;
+         }
+      }
+      return false;
+   }
    if(cert.issuer_dn() != issuer_dn()) {
       return false;
    }
@@ -219,7 +234,15 @@ std::unique_ptr<CRL_Data> decode_crl_body(const std::vector<uint8_t>& body, cons
 
    tbs_crl.verify_end("Unexpected trailing data after CRL");
    const bool delta = data->m_extensions.critical_extension_set(OID("2.5.29.27"));
+   const auto* idp = data->m_extensions.get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
+   const bool indirect = idp && idp->indirect_crl();
    for(const auto& entry : data->m_entries) {
+      const auto issuer_oid = Cert_Extension::CRL_Certificate_Issuer::static_oid();
+      if(entry.extensions().extension_set(issuer_oid) &&
+         (!indirect || !entry.extensions().critical_extension_set(issuer_oid) ||
+          !entry.extensions().get_extension_object_as<Cert_Extension::CRL_Certificate_Issuer>())) {
+         throw Decoding_Error("Invalid certificateIssuer CRL entry extension");
+      }
       if(entry.reason_code() == CRL_Code::RemoveFromCrl && !delta) {
          throw Decoding_Error("Complete CRL includes invalid RemoveFromCrl");
       }
@@ -481,7 +504,7 @@ DistributionPointMatch distribution_point_match(const X509_CRL& crl, const X509_
    */
    if(cdp_ext == nullptr || cdp_ext->distribution_points().empty()) {
       const bool match = implicit_dp_matches(crl, cert, idp_ext);
-      return {match, match};
+      return {match, match, static_cast<uint16_t>(match ? ReasonFlags::DefinedReasonBits : 0)};
    }
 
    /*
@@ -498,16 +521,18 @@ DistributionPointMatch distribution_point_match(const X509_CRL& crl, const X509_
 
    bool any = false;
    bool any_with_absent_reasons = false;
+   uint16_t reason_mask = 0;
    for(const auto& dp : cdp_ext->distribution_points()) {
       if(name_matches(dp)) {
          any = true;
+         reason_mask |= dp.reasons() ? dp.reasons()->value() : ReasonFlags::DefinedReasonBits;
          if(!dp.reasons().has_value()) {
             any_with_absent_reasons = true;
          }
       }
    }
    if(any) {
-      return {true, any_with_absent_reasons};
+      return {true, any_with_absent_reasons, reason_mask};
    }
 
    /*
@@ -518,7 +543,7 @@ DistributionPointMatch distribution_point_match(const X509_CRL& crl, const X509_
    */
    const bool implicit_dp_fallback = (idp_ext == nullptr || !idp_ext->distribution_point_name().has_value());
    const bool implicit = implicit_dp_fallback && implicit_dp_matches(crl, cert, idp_ext);
-   return {implicit, implicit};
+   return {implicit, implicit, static_cast<uint16_t>(implicit ? ReasonFlags::DefinedReasonBits : 0)};
 }
 
 bool X509_CRL::has_matching_distribution_point(const X509_Certificate& cert) const {

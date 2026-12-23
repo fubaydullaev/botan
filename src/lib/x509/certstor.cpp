@@ -12,6 +12,7 @@
 #include <botan/assert.h>
 #include <botan/data_src.h>
 #include <botan/pkix_types.h>
+#include <botan/x509_ext.h>
 #include <botan/internal/filesystem.h>
 #include <algorithm>
 #include <map>
@@ -51,13 +52,19 @@ std::optional<X509_CRL> Certificate_Store::find_crl_for(const X509_Certificate& 
    return std::nullopt;
 }
 
+std::vector<X509_CRL> Certificate_Store::find_crls_for(const X509_Certificate& subject) const {
+   if(auto crl = find_crl_for(subject)) {
+      return {*crl};
+   }
+   return {};
+}
+
 class Certificate_Store_In_Memory::Impl final {
    public:
       std::vector<X509_Certificate> m_certs;
       std::set<X509_Certificate::Tag> m_cert_tags;
       std::map<X509_DN, std::vector<size_t>> m_dn_to_indices;
       std::vector<X509_CRL> m_crls;
-      std::map<X509_DN, size_t> m_issuer_dn_to_crl_idx;
 };
 
 Certificate_Store_In_Memory::Certificate_Store_In_Memory() : m_impl(std::make_unique<Impl>()) {}
@@ -197,59 +204,49 @@ std::optional<X509_Certificate> Certificate_Store_In_Memory::find_cert_by_issuer
 }
 
 void Certificate_Store_In_Memory::add_crl(const X509_CRL& crl) {
-   /*
-   * Currently only one CRL is kept per issuer name, regardless of key or
-   * distribution point, which prevents using partitioned CRLs correctly and
-   * which can lead to one CRL ejecting another unrelated CRL.
-   *
-   * Would be nice to fix this but worst case scenario is loss of revocation
-   * data causing the certificate to be rejected. An application which performs
-   * path validation without requiring fresh revocation data can indeed be
-   * tricked into accepting a revoked certificate if a CRL evicts another, but
-   * such an application has explicitly opted into not requiring fresh
-   * revocation data.
-   */
-
-   auto& store = impl();
-   const X509_DN& crl_issuer = crl.issuer_dn();
-
-   if(const auto it = store.m_issuer_dn_to_crl_idx.find(crl_issuer); it != store.m_issuer_dn_to_crl_idx.end()) {
-      auto& current_crl = store.m_crls.at(it->second);
-
-      // Found an update of a previously existing one; replace it
-      if(current_crl.this_update() <= crl.this_update()) {
-         current_crl = crl;
-      }
-
+   auto& lists = impl().m_crls;
+   // Keep independent scopes and complete/delta pairs, and retain older
+   // candidates until the path validator can authenticate the newest list.
+   if(std::ranges::any_of(lists, [&](const X509_CRL& previous) {
+      return previous.signature_algorithm() == crl.signature_algorithm() &&
+             previous.signed_body() == crl.signed_body() && previous.signature() == crl.signature();
+   })) {
       return;
    }
-
-   // Totally new CRL, add to the list
-   store.m_issuer_dn_to_crl_idx.emplace(crl_issuer, store.m_crls.size());
-   store.m_crls.push_back(crl);
+   lists.push_back(crl);
 }
 
 std::optional<X509_CRL> Certificate_Store_In_Memory::find_crl_for(const X509_Certificate& subject) const {
-   const auto& store = impl();
-   const std::vector<uint8_t>& key_id = subject.authority_key_id();
-
-   const auto it = store.m_issuer_dn_to_crl_idx.find(subject.issuer_dn());
-   if(it == store.m_issuer_dn_to_crl_idx.end()) {
-      return std::nullopt;
-   }
-
-   const auto& crl = store.m_crls.at(it->second);
-
-   // Only compare key ids if set in both call and in the CRL
-   if(!key_id.empty()) {
-      const std::vector<uint8_t>& akid = crl.authority_key_id();
-
-      if(!akid.empty() && akid != key_id) {
-         return std::nullopt;
+   std::optional<X509_CRL> newest;
+   for(const auto& crl : impl().m_crls) {
+      if(crl.issuer_dn() != subject.issuer_dn()) {
+         continue;
+      }
+      if(!subject.authority_key_id().empty() && !crl.authority_key_id().empty() &&
+         subject.authority_key_id() != crl.authority_key_id()) {
+         continue;
+      }
+      if(!newest || newest->this_update() <= crl.this_update()) {
+         newest = crl;
       }
    }
+   return newest;
+}
 
-   return crl;
+std::vector<X509_CRL> Certificate_Store_In_Memory::find_crls_for(const X509_Certificate& subject) const {
+   std::vector<X509_CRL> candidates;
+   for(const auto& crl : impl().m_crls) {
+      if(!crl.has_matching_distribution_point(subject)) {
+         continue;
+      }
+      const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
+      if((!idp || !idp->indirect_crl()) && !subject.authority_key_id().empty() &&
+         !crl.authority_key_id().empty() && subject.authority_key_id() != crl.authority_key_id()) {
+         continue;
+      }
+      candidates.push_back(crl);
+   }
+   return candidates;
 }
 
 bool Certificate_Store_In_Memory::contains(const X509_Certificate& cert) const {

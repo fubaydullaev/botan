@@ -44,21 +44,21 @@ constexpr size_t PathBuildingMaxPathsExamined = 50;
 struct CrlApplicability {
       bool usable;         // RFC 5280 6.3.3(b) gate: can be searched for a revocation entry
       bool full_coverage;  // can also serve as VALID_CRL_CHECKED non-revocation evidence
+      uint16_t reasons = 0;
 };
 
 /*
 * Single-pass evaluation of how this CRL applies to this cert. Combines:
 *   - 6.3.3(b)(1)/(b)(2)(i) name match (via distribution_point_match)
 *   - 6.3.3(b)(2)(ii)-(iv) IDP scope booleans
-*   - the (currently unsupported) indirect-CRL gate from (f)-(g)
+*   - the indirect-CRL gate from (f)-(g) for the direct-only overload
 *   - 6.3.3(d)(3) DP-reasons / IDP-onlySomeReasons full-coverage check
 * Computing the two answers together keeps their matching rules in sync and
 * avoids re-walking the cert's CDP. `full_coverage` is reported only when
-* `usable` is true; reason-mask accumulation across multiple CRLs per
-* 6.3.3(d)-(l) is not implemented, so a reason-limited CRL never alone
-* certifies full coverage.
+* `usable` is true; the scoped validator accumulates reason masks across
+* authenticated CRLs.
 */
-CrlApplicability crl_applicability_for(const X509_CRL& crl, const X509_Certificate& subject) {
+CrlApplicability crl_applicability_for(const X509_CRL& crl, const X509_Certificate& subject, bool allow_indirect = false) {
    /*
    * RFC 5280 6.3.3
    *
@@ -103,7 +103,7 @@ CrlApplicability crl_applicability_for(const X509_CRL& crl, const X509_Certifica
 
    const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
    if(idp == nullptr) {
-      return {true, match.any_with_absent_reasons};
+      return {true, match.any_with_absent_reasons, match.reason_mask};
    }
 
    // X509_Certificate::is_CA_cert has additional gates (KU + EKU) besides the basicConstraints
@@ -138,7 +138,7 @@ CrlApplicability crl_applicability_for(const X509_CRL& crl, const X509_Certifica
    * evaluated correctly. Reject as inapplicable rather than risk a
    * misleading status.
    */
-   if(idp->indirect_crl()) {
+   if(idp->indirect_crl() && !allow_indirect) {
       return {false, false};
    }
 
@@ -146,12 +146,13 @@ CrlApplicability crl_applicability_for(const X509_CRL& crl, const X509_Certifica
    * Full reason coverage additionally requires the IDP to omit onlySomeReasons.
    * RFC 5280 6.3.3(d) computes the reason mask per (DP, IDP) pair, so a CRL
    * that is reason-limited on either side cannot alone prove non-revocation
-   * across every reason; reason-mask accumulation across multiple CRLs per
-   * 6.3.3(d)-(l) is not yet implemented.
+   * across every reason. The scoped validator combines these masks.
    */
    const bool only_some_reasons = idp->only_some_reasons().has_value();
    const bool full = match.any_with_absent_reasons && !only_some_reasons;
-   return {true, full};
+   const auto reasons = static_cast<uint16_t>(
+      match.reason_mask & (only_some_reasons ? idp->only_some_reasons()->value() : ReasonFlags::DefinedReasonBits));
+   return {reasons != 0, full, reasons};
 }
 
 /**
@@ -1204,6 +1205,291 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
    return status;
 }
 
+namespace {
+
+bool same_crl_scope(const X509_CRL& a, const X509_CRL& b) {
+   return a.issuer_dn() == b.issuer_dn() &&
+          same_crl_extension(a, b, OID("2.5.29.35")) &&
+          same_crl_extension(a, b, OID("2.5.29.28"));
+}
+
+bool is_delta_crl(const X509_CRL& crl) {
+   return crl.extensions().extension_set(OID("2.5.29.27"));
+}
+
+bool valid_scoped_entries(const X509_CRL& crl) {
+   std::set<std::pair<X509_DN, X509_Serial_Number>> serials;
+   auto issuer = crl.issuer_dn();
+   for(const auto& entry : crl.get_revoked()) {
+      if(const auto* ext = entry.extensions().get_extension_object_as<Cert_Extension::CRL_Certificate_Issuer>()) {
+         issuer = ext->issuer_dn();
+      }
+      if(entry.serial().is_negative() || !serials.emplace(issuer, entry.serial()).second ||
+         entry.expire_time() > crl.this_update() || entry.extensions().has_unknown_critical_extension() ||
+         (!is_delta_crl(crl) && entry.reason_code() == CRL_Code::RemoveFromCrl)) {
+         return false;
+      }
+   }
+   return true;
+}
+
+std::optional<CRL_Code> scoped_crl_reason(const X509_CRL& crl, const X509_Certificate& subject) {
+   auto issuer = crl.issuer_dn();
+   for(const auto& entry : crl.get_revoked()) {
+      if(const auto* ext = entry.extensions().get_extension_object_as<Cert_Extension::CRL_Certificate_Issuer>()) {
+         issuer = ext->issuer_dn();
+      }
+      if(issuer == subject.issuer_dn() && entry.serial() == subject.serial()) {
+         return entry.reason_code();
+      }
+   }
+   return std::nullopt;
+}
+
+class Scoped_CRL_Validator final {
+   public:
+      Scoped_CRL_Validator(const std::vector<Certificate_Store*>& stores,
+                           const std::vector<X509_Certificate>& path,
+                           std::span<const X509_Certificate> extras,
+                           std::chrono::system_clock::time_point time,
+                           const Path_Validation_Policy& policy) :
+            m_stores(stores), m_certs(path), m_anchor(path.back()), m_time(time), m_policy(policy) {
+         m_certs.insert(m_certs.end(), extras.begin(), extras.end());
+      }
+
+      std::set<Certificate_Status_Code> check(const X509_Certificate& subject, const X509_Certificate& issuer) {
+         using Code = Certificate_Status_Code;
+         if(subject.skip_revocation_check()) {
+            return {};
+         }
+         if(m_budget == 0 || m_active.size() >= PathBuildingMaximumChainLength ||
+            std::ranges::find(m_active, subject) != m_active.end()) {
+            return {Code::EXCEEDED_SEARCH_LIMITS};
+         }
+         --m_budget;
+         m_active.push_back(subject);
+         struct Pop_Active {
+            std::vector<X509_Certificate>& active;
+            ~Pop_Active() { active.pop_back(); }
+         } pop{m_active};
+
+         std::vector<X509_CRL> lists;
+         for(const auto* store : m_stores) {
+            for(auto& crl : store->find_crls_for(subject)) {
+               if(std::ranges::none_of(lists, [&](const auto& previous) {
+                  return previous.signed_body() == crl.signed_body() &&
+                         previous.signature() == crl.signature() &&
+                         previous.signature_algorithm() == crl.signature_algorithm();
+               })) {
+                  lists.push_back(std::move(crl));
+               }
+            }
+         }
+         if(lists.size() == 1) {
+            const auto* idp = lists.front().extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
+            const auto scope = crl_applicability_for(lists.front(), subject, true);
+            if((!idp || !idp->indirect_crl()) && (scope.full_coverage || scope.reasons != ReasonFlags::DefinedReasonBits || is_delta_crl(lists.front()))) {
+               auto status = PKIX::check_crl({subject, issuer}, std::vector<std::optional<X509_CRL>>{lists.front()}, m_time, m_policy);
+               return status.empty() ? std::set<Code>{} : status.front();
+            }
+         }
+
+         std::stable_sort(lists.begin(), lists.end(), [](const auto& a, const auto& b) {
+            if(a.this_update() != b.this_update()) {
+               return a.this_update() > b.this_update();
+            }
+            return a.crl_number_bigint() > b.crl_number_bigint();
+         });
+         uint16_t coverage = 0;
+         std::vector<const X509_CRL*> used;
+         std::set<Code> failures;
+         for(const auto& base : lists) {
+            if(is_delta_crl(base) || std::ranges::any_of(used, [&](const auto* previous) {
+               return same_crl_scope(*previous, base);
+            })) {
+               continue;
+            }
+            const auto scope = crl_applicability_for(base, subject, true);
+            if(!scope.usable) {
+               continue;
+            }
+            const auto signer = authenticated_signer(base, issuer);
+            if(!signer) {
+               failures.insert(Code::CRL_BAD_SIGNATURE);
+               continue;
+            }
+            auto reason = scoped_crl_reason(base, subject);
+            bool delta_failed = false;
+            for(const auto& delta : lists) {
+               if(!is_delta_crl(delta) || !same_crl_scope(base, delta)) {
+                  continue;
+               }
+               try {
+                  if(!compatible_delta(base, delta)) {
+                     continue;
+                  }
+                  if(!authenticated_list(delta, *signer)) {
+                     delta_failed = true;
+                     continue;
+                  }
+                  if(const auto update = scoped_crl_reason(delta, subject)) {
+                     if(*update == CRL_Code::RemoveFromCrl) {
+                        if(reason && *reason != CRL_Code::CertificateHold) {
+                           delta_failed = true;
+                           continue;
+                        }
+                        reason.reset();
+                     } else {
+                        reason = update;
+                     }
+                  }
+                  delta_failed = false;
+                  break;
+               } catch(...) {
+                  delta_failed = true;
+               }
+            }
+            used.push_back(&base);
+            if(delta_failed) {
+               failures.insert(Code::CRL_INVALID_DELTA);
+               continue;
+            }
+            if(reason) {
+               return {Code::CERT_IS_REVOKED};
+            }
+            coverage |= scope.reasons;
+         }
+         if(coverage == ReasonFlags::DefinedReasonBits) {
+            return {Code::VALID_CRL_CHECKED};
+         }
+         return failures;
+      }
+
+   private:
+      bool authenticated_list(const X509_CRL& crl, const X509_Certificate& signer) {
+         if(m_budget == 0) {
+            return false;
+         }
+         const X509_Time at(m_time);
+         if(crl.issuer_dn() != signer.subject_dn() || !signer.has_constraints(Key_Constraints::CrlSign) ||
+            (!crl.authority_key_id().empty() && !signer.subject_key_id().empty() &&
+             crl.authority_key_id() != signer.subject_key_id()) ||
+            at < crl.this_update() || !crl.next_update().time_is_set() || at > crl.next_update() ||
+            !valid_scoped_entries(crl)) {
+            return false;
+         }
+         for(const auto& oid : crl.extensions().critical_extensions()) {
+            if(oid != OID("2.5.29.27") &&
+               dynamic_cast<const Cert_Extension::Unknown_Extension*>(crl.extensions().get_extension_object(oid))) {
+               return false;
+            }
+         }
+         --m_budget;
+         try {
+            const auto key = m_policy.public_key_for(signer);
+            if(!key || !m_policy.key_is_acceptable(*key)) {
+               return false;
+            }
+            const auto signature = crl.verify_signature(*key);
+            return signature.first == Certificate_Status_Code::VERIFIED && m_policy.hash_is_trusted(signature.second);
+         } catch(...) {
+            return false;
+         }
+      }
+
+      std::optional<X509_Certificate> authenticated_signer(const X509_CRL& crl, const X509_Certificate& issuer) {
+         if(authenticated_list(crl, issuer)) {
+            return issuer;
+         }
+         const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
+         if(!idp || !idp->indirect_crl()) {
+            return std::nullopt;
+         }
+         auto candidates = m_certs;
+         for(const auto* store : m_stores) {
+            auto found = store->find_all_certs(crl.issuer_dn(), crl.authority_key_id());
+            candidates.insert(candidates.end(), found.begin(), found.end());
+         }
+         // Collect possible untrusted intermediates from the supplied stores.
+         // The selected certificate path's anchor remains the only trust root.
+         const auto signer_candidates = candidates;
+         for(size_t i = 0; i < candidates.size() && i < PathBuildingVerificationBudget; ++i) {
+            const auto candidate = candidates[i];
+            for(const auto* store : m_stores) {
+               for(auto& parent : store->find_all_certs(candidate.issuer_dn(), candidate.authority_key_id())) {
+                  if(candidates.size() >= PathBuildingVerificationBudget) {
+                     break;
+                  }
+                  if(std::ranges::find(candidates, parent) == candidates.end()) {
+                     candidates.push_back(std::move(parent));
+                  }
+               }
+            }
+         }
+         Certificate_Store_In_Memory pinned(m_anchor);
+         std::vector<Certificate_Store*> roots{&pinned};
+         for(const auto& signer : signer_candidates) {
+            if(!authenticated_list(crl, signer)) {
+               continue;
+            }
+            CertificatePathBuilder builder(roots, signer, candidates, PathBuildingDfsBudget,
+                                           m_policy.require_self_signed_trust_anchors());
+            while(m_budget > 0) {
+               --m_budget;
+               auto path = builder.next();
+               if(!path) {
+                  break;
+               }
+               if(path->size() > PathBuildingMaximumChainLength ||
+                  PKIX::overall_status(PKIX::check_chain(*path, m_time, "", Usage_Type::UNSPECIFIED, m_policy)) >=
+                     Certificate_Status_Code::FIRST_ERROR_STATUS) {
+                  continue;
+               }
+               bool valid = true;
+               for(size_t i = 0; i + 1 < path->size(); ++i) {
+                  if(!check(path->at(i), path->at(i + 1)).contains(Certificate_Status_Code::VALID_CRL_CHECKED)) {
+                     valid = false;
+                     break;
+                  }
+               }
+               if(valid) {
+                  return signer;
+               }
+            }
+         }
+         return std::nullopt;
+      }
+
+      const std::vector<Certificate_Store*>& m_stores;
+      std::vector<X509_Certificate> m_certs;
+      X509_Certificate m_anchor;
+      std::chrono::system_clock::time_point m_time;
+      const Path_Validation_Policy& m_policy;
+      size_t m_budget = PathBuildingVerificationBudget;
+      std::vector<X509_Certificate> m_active;
+};
+
+CertificatePathStatusCodes check_scoped_crls(const std::vector<X509_Certificate>& path,
+                                            const std::vector<Certificate_Store*>& stores,
+                                            std::span<const X509_Certificate> extras,
+                                            std::chrono::system_clock::time_point time,
+                                            const Path_Validation_Policy& policy) {
+   if(path.empty() || stores.empty()) {
+      throw Invalid_Argument("PKIX::check_crl empty path or stores");
+   }
+   Scoped_CRL_Validator validator(stores, path, extras, time, policy);
+   CertificatePathStatusCodes status(path.size());
+   for(size_t i = 0; i + 1 < path.size(); ++i) {
+      status[i] = validator.check(path[i], path[i + 1]);
+   }
+   while(!status.empty() && status.back().empty()) {
+      status.pop_back();
+   }
+   return status;
+}
+
+}
+
 CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& cert_path,
                                            const std::vector<Certificate_Store*>& certstores,
                                            std::chrono::system_clock::time_point ref_time) {
@@ -1214,29 +1500,7 @@ CertificatePathStatusCodes PKIX::check_crl(const std::vector<X509_Certificate>& 
                                            const std::vector<Certificate_Store*>& certstores,
                                            std::chrono::system_clock::time_point ref_time,
                                            const Path_Validation_Policy& restrictions) {
-   if(cert_path.empty()) {
-      throw Invalid_Argument("PKIX::check_crl cert_path empty");
-   }
-
-   if(certstores.empty()) {
-      throw Invalid_Argument("PKIX::check_crl certstores empty");
-   }
-
-   std::vector<std::optional<X509_CRL>> crls(cert_path.size());
-
-   for(size_t i = 0; i != cert_path.size(); ++i) {
-      if(cert_path[i].skip_revocation_check()) {
-         continue;
-      }
-      for(const auto* certstore : certstores) {
-         crls[i] = certstore->find_crl_for(cert_path[i]);
-         if(crls[i]) {
-            break;
-         }
-      }
-   }
-
-   return PKIX::check_crl(cert_path, crls, ref_time, restrictions);
+   return check_scoped_crls(cert_path, certstores, {}, ref_time, restrictions);
 }
 
 #if defined(BOTAN_HAS_ONLINE_REVOCATION_CHECKS)
@@ -1612,7 +1876,7 @@ Path_Validation_Result validate_path(const std::vector<X509_Certificate>& end_ce
       // Skip revocation checks if the chain already has fatal errors.
       if(PKIX::overall_status(status) < Certificate_Status_Code::FIRST_ERROR_STATUS_TO_SKIP_REVOCATION) {
          const CertificatePathStatusCodes crl_status =
-            PKIX::check_crl(*cert_path, trusted_roots, ref_time, restrictions);
+            check_scoped_crls(*cert_path, trusted_roots, end_entity_extra, ref_time, restrictions);
 
          CertificatePathStatusCodes ocsp_status;
 

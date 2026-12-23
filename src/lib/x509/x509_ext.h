@@ -628,6 +628,27 @@ class BOTAN_PUBLIC_API(2, 0) CRL_ReasonCode final : public Certificate_Extension
       CRL_Code m_reason;
 };
 
+/** Certificate issuer of an entry in an indirect CRL (RFC 5280 5.3.3). */
+class BOTAN_PUBLIC_API(3, 15) CRL_Certificate_Issuer final : public Certificate_Extension {
+   public:
+      std::unique_ptr<Certificate_Extension> copy() const override {
+         return std::make_unique<CRL_Certificate_Issuer>(*this);
+      }
+      static OID static_oid() { return OID({2, 5, 29, 29}); }
+      OID oid_of() const override { return static_oid(); }
+      const X509_DN& issuer_dn() const;
+   private:
+      std::string oid_name() const override { return "X509v3.CertificateIssuer"; }
+      bool is_appropriate_context(Extension_Context context) const override {
+         return context == Extension_Context::CRL_Entry;
+      }
+      bool should_encode() const override { return !m_encoded.empty(); }
+      std::vector<uint8_t> encode_inner() const override { return m_encoded; }
+      void decode_inner(const std::vector<uint8_t>& in) override;
+      AlternativeName m_names;
+      std::vector<uint8_t> m_encoded;
+};
+
 /**
 * DistributionPointName used by CRLDistributionPoints and
 * IssuingDistributionPoint (RFC 5280 4.2.1.13 / 5.2.5).

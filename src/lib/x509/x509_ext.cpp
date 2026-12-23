@@ -77,6 +77,8 @@ std::unique_ptr<Certificate_Extension> extension_from_oid(const OID& oid) {
             return make_extension<Cert_Extension::CRL_ReasonCode>(oid);
          case 28:
             return make_extension<Cert_Extension::CRL_Issuing_Distribution_Point>(oid);
+         case 29:
+            return make_extension<Cert_Extension::CRL_Certificate_Issuer>(oid);
          case 30:
             return make_extension<Cert_Extension::Name_Constraints>(oid);
          case 31:
@@ -1005,6 +1007,23 @@ void Certificate_Policies::validate(const X509_Certificate& subject,
    if(m_has_unknown_qualifier && subject.v3_extensions().critical_extension_set(static_oid())) {
       cert_status.at(pos).insert(Certificate_Status_Code::UNKNOWN_CRITICAL_EXTENSION);
    }
+}
+
+const X509_DN& CRL_Certificate_Issuer::issuer_dn() const {
+   if(m_names.directory_names().empty()) {
+      throw Invalid_State("CertificateIssuer is not initialized");
+   }
+   return *m_names.directory_names().begin();
+}
+
+void CRL_Certificate_Issuer::decode_inner(const std::vector<uint8_t>& in) {
+   AlternativeName names;
+   BER_Decoder(in, BER_Decoder::Limits::DER()).decode(names).verify_end();
+   if(names.directory_names().size() != 1 || names.directory_names().begin()->empty()) {
+      throw Decoding_Error("CertificateIssuer requires one issuer directoryName");
+   }
+   m_names = std::move(names);
+   m_encoded = in;
 }
 
 void Policy_Mappings::decode_inner(const std::vector<uint8_t>& in) {

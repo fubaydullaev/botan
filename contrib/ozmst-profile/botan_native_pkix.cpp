@@ -145,7 +145,7 @@ static void delta_tests(const ExplicitPolicy& policy,const std::string& file) {
    size_t accepted=0,rejected=0,name_accepted=0,name_rejected=0;
    while(std::getline(input,line)) {
       auto f=split(line);
-      check(f.size()==17,"Invalid delta fixture");
+      check(f.size()==20,"Invalid delta and scoped CRL fixture");
       auto root=cert(f[0]),ca=cert(f[1]),leaf=cert(f[2]);
       const std::vector<Botan::X509_Certificate> path{leaf,ca,root};
       auto chain=Botan::PKIX::check_chain(path,at,"",Botan::Usage_Type::UNSPECIFIED,policy);
@@ -170,6 +170,17 @@ static void delta_tests(const ExplicitPolicy& policy,const std::string& file) {
       bool invalid_complete=false;
       try { (void)crl(f[12]); } catch(const Botan::Decoding_Error&) { invalid_complete=true; }
       check(invalid_complete,"Complete CRL with removeFromCRL accepted");rejected++;
+      auto scoped=[&](const std::vector<Botan::X509_CRL>& lists) {
+         Botan::Certificate_Store_In_Memory store(root);
+         store.add_crl(root_crl);
+         for(const auto& list : lists) store.add_crl(list);
+         return Botan::x509_path_validate(std::vector<Botan::X509_Certificate>{leaf,ca},policy,store,
+                                         "",Botan::Usage_Type::UNSPECIFIED,at).result();
+      };
+      check(scoped({crl(f[17]),crl(f[18])})==Code::VERIFIED,"Combined CRL reason coverage rejected");
+      check(scoped({crl(f[17])})==Code::NO_REVOCATION_DATA,"Incomplete reason coverage accepted");
+      check(scoped({crl(f[19]),crl(f[18])})==Code::CERT_IS_REVOKED,"Partitioned CRL revocation missed");
+      check(scoped({crl(tamper(f[17])),crl(f[18])})!=Code::VERIFIED,"Unauthenticated reason coverage accepted");
       const auto name_ca=cert(f[13]);
       auto name_status=[&](size_t index){
          return Botan::PKIX::overall_status(Botan::PKIX::check_chain(
@@ -181,6 +192,7 @@ static void delta_tests(const ExplicitPolicy& policy,const std::string& file) {
    }
    check(accepted==20&&rejected==180&&name_accepted==20&&name_rejected==40,"Wrong delta/name test inventory");
    std::cout<<"Standalone Botan delta CRL: "<<accepted<<" accepted, "<<rejected<<" rejected\n";
+   std::cout<<"Native Botan partitioned CRLs: 20 accepted, 60 rejected\n";
    std::cout<<"Standalone Botan DNS name constraints: "<<name_accepted<<" accepted, "<<name_rejected<<" rejected\n";
 }
 
@@ -201,6 +213,19 @@ static void policy_tests(ExplicitPolicy& policy,const std::string& file) {
       const bool revocation_case=f[5]=="true";
       if(revocation_case) {
          check(status==Code::VERIFIED,"Policy check rejected an otherwise valid revocation case");
+         Botan::Certificate_Store_In_Memory store(path.back());
+         std::vector<Botan::X509_Certificate> certificates{path[0], path[1]};
+         for(size_t i=10; i<f.size(); ++i) {
+            if(f[i].starts_with("R:")) {
+               store.add_crl(Botan::X509_CRL(Botan::hex_decode(f[i].substr(2))));
+            } else if(f[i].starts_with("C:")) {
+               certificates.push_back(cert(f[i].substr(2)));
+            }
+         }
+         const auto result=Botan::x509_path_validate(certificates,policy,store,"",Botan::Usage_Type::UNSPECIFIED,at);
+         if(result.successful_validation()!=(f[1]=="true")) {
+            throw std::runtime_error(f[0]+": wrong native CRL result "+result.result_string());
+         }
          revocation_paths++;
          continue;
       }
@@ -218,7 +243,7 @@ static void policy_tests(ExplicitPolicy& policy,const std::string& file) {
    }
    check(accepted==60&&rejected==100&&revocation_paths==120,"Wrong certificate policy inventory");
    std::cout<<"Botan policy graph: "<<accepted<<" accepted, "<<rejected<<" rejected; "<<revocation_paths
-            <<" revocation-case paths correctly pass certificate policy checks\n";
+            <<" revocation-case paths checked by native validation\n";
    policy.options={};
 }
 

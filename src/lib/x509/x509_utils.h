@@ -52,6 +52,7 @@ bool x509_dn_subtree_match(const X509_DN& name, const X509_DN& constraint);
 struct DistributionPointMatch {
       bool any;
       bool any_with_absent_reasons;
+      uint16_t reason_mask = 0;
 };
 
 DistributionPointMatch distribution_point_match(const X509_CRL& crl, const X509_Certificate& cert);

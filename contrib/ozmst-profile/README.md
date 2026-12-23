@@ -500,7 +500,7 @@ prepare_botan_delta.py and the public native digest/signature companion:
 
 The standalone test matrix accepted 40 complete-CRL paths, 20 delta hold releases, and 20 permitted DNS name cases. It rejected 80 revoked/tampered/untrusted paths, 180 invalid delta cases, and 40 excluded/out-of-scope DNS names. The native name-constraint engine processed the original OZmSt-signed certificates.
 
-This standalone implementation processes direct complete/delta CRLs with full reason coverage. Delegated indirect CRLs and partial reason-mask accumulation remain separate native work. The caller supplies the public test
+The store-based native path validator also processes indirect CRLs, verifies delegated signer paths to the selected trust anchor, and combines authenticated reason masks across complementary lists. Indirect and partitioned CRLs require explicit cRLSign key usage. The native corpus additionally checks 120 policy-and-revocation paths and 80 partitioned CRL cases (20 accepted, 60 rejected). The caller supplies the public test
 profile and trusted path. No national parameter assignment is inferred.
 The expanded Botan 3.15.0 build also passed all 32,472 selected existing X.509 and OZmSt tests.
 References: https://www.rfc-editor.org/rfc/rfc5280 and https://www.rfc-editor.org/rfc/rfc9618.html

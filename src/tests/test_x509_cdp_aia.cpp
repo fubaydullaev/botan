@@ -575,13 +575,12 @@ std::vector<Test::Result> strict_revocation_regressions() {
        "leaf_basic.crt",
        "crl_idp_some_reasons_revoking_leaf.crl",
        Code::CERT_IS_REVOKED},
-      // RFC 5280 6.3.3(f)-(g): an indirect CRL needs the cRLIssuer's path and key
-      // to verify; PKIX::check_crl only has the direct issuer key, so it is
-      // inapplicable rather than authoritative.
-      {"CRL with IDP indirectCRL is rejected as inapplicable",
+      // RFC 5280 6.3.3(f)-(g): the certificate issuer may itself sign an
+      // indirect CRL. Its already validated key authenticates the CRL.
+      {"CRL with IDP indirectCRL signed by certificate issuer is applicable",
        "leaf_basic.crt",
        "crl_idp_indirect.crl",
-       Code::NO_REVOCATION_DATA},
+       std::nullopt},
       // Cert-side mirror of the onlySomeReasons case: a DP whose reasons field is
       // set describes only partial-coverage CRLs until accumulation is implemented.
       {"Cert CDP with limited reasons does not satisfy strict revocation policy",

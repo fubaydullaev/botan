@@ -78,6 +78,9 @@ class BOTAN_PUBLIC_API(2, 0) Certificate_Store /* NOLINT(*-special-member-functi
       */
       virtual std::optional<X509_CRL> find_crl_for(const X509_Certificate& subject) const;
 
+      /** Return applicable CRL candidates, including scoped and delta lists. */
+      virtual std::vector<X509_CRL> find_crls_for(const X509_Certificate& subject) const;
+
       /**
       * @return whether this certificate is contained within the store
       * @param cert certificate to be searched
@@ -174,6 +177,7 @@ class BOTAN_PUBLIC_API(2, 0) Certificate_Store_In_Memory final : public Certific
       * Finds a CRL for the given certificate
       */
       std::optional<X509_CRL> find_crl_for(const X509_Certificate& subject) const override;
+      std::vector<X509_CRL> find_crls_for(const X509_Certificate& subject) const override;
 
       bool contains(const X509_Certificate& cert) const override;
 

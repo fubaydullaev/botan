@@ -239,11 +239,8 @@ std::vector<X509_CRL> Certificate_Store_In_Memory::find_crls_for(const X509_Cert
       if(!crl.has_matching_distribution_point(subject)) {
          continue;
       }
-      const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
-      if((!idp || !idp->indirect_crl()) && !subject.authority_key_id().empty() &&
-         !crl.authority_key_id().empty() && subject.authority_key_id() != crl.authority_key_id()) {
-         continue;
-      }
+      // A rollover CRL can have a different signing key from the certificate.
+      // The scoped validator authenticates the signer before using any entry.
       candidates.push_back(crl);
    }
    return candidates;

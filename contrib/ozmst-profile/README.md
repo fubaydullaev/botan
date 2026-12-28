@@ -541,3 +541,45 @@ Synthetic OZmst mappings remain caller-selected. Delegated indirect
 CRLs, partial reason-mask accumulation and production profile discovery
 remain pending. See https://www.rfc-editor.org/rfc/rfc9618.html and
 https://www.rfc-editor.org/rfc/rfc5280.
+
+### Same-name CA rollover with EJBCA complete CRLs
+
+The bundled rotation.vec contains seven public synthetic certificates
+and four signed DER CRLs in hex. Two independent software CA deployments
+used the same subject DN. The link certificate binds the replacement
+key to the old CA. Only the selected root is trusted in each check.
+The test uses the final list's thisUpdate for reproducibility. Each
+snapshot is evaluated individually, so acceptance with a historical CRL
+does not establish freshness for a live deployment.
+
+The ten controls check the original, current and unrelated paths,
+a missing link, acceptance before revocation, rejection after revocation,
+an unrelated same-name signer, and altered signatures on the link and
+CRL. The foreign list must validate for its own leaf. The validator checks
+specific status codes, including certificate revocation.
+
+To recreate the input, use the two isolated EJBCA software-token
+deployments described in the EJBCA fork's VerifyRotationRevocation
+example. The linked directory contains old.pem, new.pem, link.der,
+PreviousLeaf.pem, CurrentLeaf.pem, initial.crl, before.crl and after.crl.
+The independent directory supplies new.pem, CurrentLeaf.pem and before.crl.
+Use public synthetic evidence only and review any regenerated file before
+sharing it. The synthetic OID assignments do not imply national approval.
+
+    python rotation_evidence.py LINKED_DIRECTORY UNRELATED_DIRECTORY > regenerated.vec
+
+
+    ./botan-native-pkix.exe multi-cases.vec --rotation rotation.vec
+
+Rebuild the fork library first. The in-memory multi-CRL lookup retains
+distribution-point matches for signer authentication. The singular
+lookup still filters mismatched key identifiers. For this direct rollover,
+the issuer is the pinned CA and a supplied, untrusted same-name CA link
+must chain directly to it. The link binds the old SKI to its AKI and
+the replacement SKI to the CRL AKI. Its public key must change and
+permit CRL signing. The complete list must pass signature, extension,
+scope, time and signer checks. This path excludes issuing distribution
+points and certificateIssuer entries. A separate eleventh check supplies
+the old list alongside the newer revoking list and requires revocation.
+The rollover test uses complete lists. The separate delta and indirect
+corpora do not prove combined rollover plus delta or indirect handling.

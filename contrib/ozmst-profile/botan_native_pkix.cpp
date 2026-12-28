@@ -287,10 +287,57 @@ static void stress_tests(ExplicitPolicy& policy,const std::string& file) {
    policy.options={};
 }
 
+// Evidence order: original, replacement, link, previous and current leaves,
+// independent CA and leaf, then initial, pre/post-revocation and foreign CRLs.
+// Only the selected anchor is trusted. Other certificates are untrusted inputs.
+static int rotation(ExplicitPolicy& policy,const std::string& file) {
+   std::ifstream input(file);
+   std::string line;
+   check(bool(std::getline(input,line)),"Read rotation evidence");
+   const auto fields=split(line);
+   check(fields.size()==11,"Expected seven certificates and four complete CRLs");
+   std::vector<Botan::X509_Certificate> certs;
+   std::vector<Botan::X509_CRL> lists;
+   for(size_t i=0;i<7;++i) certs.push_back(cert(fields[i]));
+   for(size_t i=7;i<11;++i) lists.push_back(crl(fields[i]));
+   check(certs[0].subject_dn()==certs[5].subject_dn() &&
+         certs[0].subject_public_key_bitstring()!=certs[5].subject_public_key_bitstring() &&
+         certs[1].subject_public_key_bitstring()!=certs[5].subject_public_key_bitstring() &&
+         certs[1].subject_public_key_bitstring()==certs[2].subject_public_key_bitstring(),
+         "Expected a replacement link and an unrelated same-name control");
+   using Code=Botan::Certificate_Status_Code;
+   const auto at=lists[2].this_update().to_std_timepoint();
+   certs.push_back(cert(tamper(fields[2])));
+   lists.push_back(crl(tamper(fields[8])));
+   auto validate_case=[&](const char* label,size_t anchor,size_t leaf,size_t list,std::initializer_list<size_t> candidates, Botan::Certificate_Status_Code expected, bool include_initial=false) {
+      Botan::Certificate_Store_In_Memory store(certs[anchor]);
+      if(include_initial) store.add_crl(lists[0]);
+      store.add_crl(lists[list]);
+      std::vector<Botan::X509_Certificate> path{certs[leaf]};
+      for(size_t index:candidates) path.push_back(certs[index]);
+      const auto result=Botan::x509_path_validate(path,policy,store,"",Botan::Usage_Type::UNSPECIFIED,at);
+      std::cout<<label<<": "<<static_cast<int>(result.result())<<" "<<result.result_string()<<"\n";
+      check(result.result()==expected,"Unexpected Botan rollover result");
+   };
+   validate_case("initial",0,3,0,{},Code::VERIFIED);
+   validate_case("current",1,4,1,{},Code::VERIFIED);
+   validate_case("current after",1,4,2,{},Code::VERIFIED);
+   validate_case("other",5,6,3,{},Code::VERIFIED);
+   validate_case("no link",0,3,1,{1},Code::CRL_BAD_SIGNATURE);
+   validate_case("linked",0,3,1,{2},Code::VERIFIED);
+   validate_case("revoked",0,3,2,{2},Code::CERT_IS_REVOKED);
+   validate_case("retained old list",0,3,2,{2},Code::CERT_IS_REVOKED,true);
+   validate_case("foreign",0,3,3,{2,5},Code::CRL_BAD_SIGNATURE);
+   validate_case("broken link",0,3,1,{7},Code::CRL_BAD_SIGNATURE);
+   validate_case("broken CRL",0,3,4,{2},Code::CRL_BAD_SIGNATURE);
+   return 0;
+}
+
 int main(int argc,char** argv) {
    try {
-      check(argc==6,"Usage: multi-cases.vec pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec");
+      check(argc==6 || (argc==4 && std::string(argv[2])=="--rotation"),"Usage: multi-cases.vec pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec");
       ExplicitPolicy policy(argv[1]);
+      if(argc==4) return rotation(policy,argv[3]);
       std::ifstream input(argv[2]);
       std::string line;
       int accepted=0,rejected=0;

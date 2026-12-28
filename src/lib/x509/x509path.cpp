@@ -1289,8 +1289,13 @@ class Scoped_CRL_Validator final {
             const auto* idp = lists.front().extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
             const auto scope = crl_applicability_for(lists.front(), subject, true);
             if((!idp || !idp->indirect_crl()) && (scope.full_coverage || scope.reasons != ReasonFlags::DefinedReasonBits || is_delta_crl(lists.front()))) {
-               auto status = PKIX::check_crl({subject, issuer}, std::vector<std::optional<X509_CRL>>{lists.front()}, m_time, m_policy);
-               return status.empty() ? std::set<Code>{} : status.front();
+               // A replacement key is identified by the CRL, not the leaf's AKI.
+               // Keep the ordinary direct path unless the CRL identifies another key.
+               if(lists.front().authority_key_id().empty() || issuer.subject_key_id().empty() ||
+                  lists.front().authority_key_id() == issuer.subject_key_id()) {
+                  auto status = PKIX::check_crl({subject, issuer}, std::vector<std::optional<X509_CRL>>{lists.front()}, m_time, m_policy);
+                  return status.empty() ? std::set<Code>{} : status.front();
+               }
             }
          }
 
@@ -1331,6 +1336,12 @@ class Scoped_CRL_Validator final {
                   if(!authenticated_list(delta, *signer)) {
                      delta_failed = true;
                      continue;
+                  }
+                  // A delta can also revoke the rollover certificate itself.
+                  if(*signer != issuer && signer->issuer_dn() == issuer.subject_dn() &&
+                     signer->subject_dn() == issuer.subject_dn() && scoped_crl_reason(delta, *signer)) {
+                     delta_failed = true;
+                     break;
                   }
                   if(const auto update = scoped_crl_reason(delta, subject)) {
                      if(*update == CRL_Code::RemoveFromCrl) {
@@ -1397,13 +1408,48 @@ class Scoped_CRL_Validator final {
          }
       }
 
+      // Bounded direct rollover: a complete, unpartitioned list can cover
+      // the previous key's serials when the pinned CA signed a link to the
+      // replacement CA. A matching DN, or a new self-signed root, is insufficient.
+      std::optional<X509_Certificate> linked_signer(const X509_CRL& crl, const X509_Certificate& issuer) {
+         if(issuer != m_anchor || !issuer.is_CA_cert() || crl.issuer_dn() != issuer.subject_dn() ||
+            crl.authority_key_id().empty() ||
+            issuer.subject_key_id().empty() || crl.authority_key_id() == issuer.subject_key_id() ||
+            is_delta_crl(crl) || crl.extensions().extension_set(OID("2.5.29.28")) ||
+            std::ranges::any_of(crl.get_revoked(), [](const auto& entry) {
+               return entry.extensions().extension_set(OID("2.5.29.29"));
+            })) {
+            return std::nullopt;
+         }
+         for(const auto& link : m_certs) {
+            if(m_budget == 0) {
+               break;
+            }
+            if(link.subject_dn() != issuer.subject_dn() || link.issuer_dn() != issuer.subject_dn() ||
+               link.authority_key_id() != issuer.subject_key_id() || link.subject_key_id() != crl.authority_key_id() ||
+               link.subject_public_key_bitstring() == issuer.subject_public_key_bitstring() ||
+               !link.is_CA_cert() || !link.has_constraints(Key_Constraints::CrlSign)) {
+               continue;
+            }
+            --m_budget;
+            if(PKIX::overall_status(PKIX::check_chain({link, issuer}, m_time, "", Usage_Type::UNSPECIFIED, m_policy)) !=
+               Certificate_Status_Code::VERIFIED) {
+               continue;
+            }
+            if(authenticated_list(crl, link) && !scoped_crl_reason(crl, link)) {
+               return link;
+            }
+         }
+         return std::nullopt;
+      }
+
       std::optional<X509_Certificate> authenticated_signer(const X509_CRL& crl, const X509_Certificate& issuer) {
          if(authenticated_list(crl, issuer)) {
             return issuer;
          }
          const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
          if(!idp || !idp->indirect_crl()) {
-            return std::nullopt;
+            return linked_signer(crl, issuer);
          }
          auto candidates = m_certs;
          for(const auto* store : m_stores) {

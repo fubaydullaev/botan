@@ -127,6 +127,8 @@ const char* to_string(Certificate_Status_Code code) {
          return "OCSP requests not available, no HTTP support compiled in";
       case Certificate_Status_Code::CERT_IS_REVOKED:
          return "Certificate is revoked";
+      case Certificate_Status_Code::CRL_SIGNER_REVOKED:
+         return "CRL signer certificate is revoked";
       case Certificate_Status_Code::CRL_BAD_SIGNATURE:
          return "CRL bad signature";
       case Certificate_Status_Code::SIGNATURE_ERROR:

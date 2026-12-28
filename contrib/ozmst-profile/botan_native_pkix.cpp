@@ -333,10 +333,83 @@ static int rotation(ExplicitPolicy& policy,const std::string& file) {
    return 0;
 }
 
+static int linked_lists(ExplicitPolicy& policy, const std::string& file) {
+   using Code = Botan::Certificate_Status_Code;
+   const auto at = std::chrono::system_clock::from_time_t(1797897600);
+   std::ifstream input(file);
+   std::string line;
+   size_t profiles = 0;
+   while(std::getline(input, line)) {
+      const auto row = split(line);
+      check(row.size() == 37, "Invalid linked CRL record");
+      const auto pinned = cert(row[0]);
+      const auto replacement = cert(row[1]);
+      const auto leaf = cert(row[2]);
+      auto expect = [&](const char* label, std::initializer_list<size_t> supplied, Code wanted, bool linked = true) {
+         Botan::Certificate_Store_In_Memory store(pinned);
+         for(const auto index : supplied) {
+            store.add_crl(crl(row.at(index)));
+         }
+         std::vector<Botan::X509_Certificate> path{leaf};
+         if(linked) {
+            path.push_back(replacement);
+         }
+         const auto result = Botan::x509_path_validate(path, policy, store, "", Botan::Usage_Type::UNSPECIFIED, at);
+         if(result.result() != wanted) {
+            throw std::runtime_error(std::string(label) + ": " + result.result_string());
+         }
+      };
+      expect("Original issuer", {18}, Code::VERIFIED, false);
+      expect("Missing rollover certificate", {3}, Code::CRL_BAD_SIGNATURE, false);
+      expect("Replacement complete list", {3}, Code::VERIFIED);
+      expect("Replacement delta revocation", {3,4}, Code::CERT_IS_REVOKED);
+      expect("Replacement delta revokes signer", {3,5}, Code::CRL_SIGNER_REVOKED);
+      expect("Complete list revokes signer", {6}, Code::CRL_SIGNER_REVOKED);
+      expect("Replacement hold release", {7,8}, Code::VERIFIED);
+      expect("Replacement hold", {7}, Code::CERT_IS_REVOKED);
+      expect("Wrong signing key", {3,16}, Code::CRL_INVALID_DELTA);
+      expect("Old-key delta cannot clear hold", {7,17}, Code::CERT_IS_REVOKED);
+      expect("Complementary replacement lists", {9,10}, Code::VERIFIED);
+      expect("Incomplete reasons", {9}, Code::NO_REVOCATION_DATA);
+      expect("Partitioned leaf revocation", {11,10}, Code::CERT_IS_REVOKED);
+      expect("Partitioned signer revocation", {12,10}, Code::CRL_SIGNER_REVOKED);
+      expect("Partitioned delta leaf", {9,10,14}, Code::CERT_IS_REVOKED);
+      expect("Partitioned delta signer", {9,10,15}, Code::CRL_SIGNER_REVOKED);
+      expect("No stale fallback for revoked link", {18,6}, Code::CRL_SIGNER_REVOKED);
+      expect("No stale fallback for delta-revoked link", {18,3,5}, Code::CRL_SIGNER_REVOKED);
+      expect("Older complete list plus new delta", {18,3,4}, Code::CERT_IS_REVOKED);
+      expect("Other partition delta", {9,10,13}, Code::CERT_IS_REVOKED);
+      expect("Original CA revokes signer", {3,19}, Code::CRL_SIGNER_REVOKED);
+      expect("Original delta revokes signer", {3,18,20}, Code::CRL_SIGNER_REVOKED);
+      expect("User-only scope lacks signer coverage", {21}, Code::CRL_BAD_SIGNATURE);
+      expect("CA-only scope excludes leaf", {22}, Code::NO_REVOCATION_DATA);
+      expect("Wrong key release", {7,23}, Code::CRL_INVALID_DELTA);
+      expect("Other partition cannot clear hold", {7,24}, Code::CERT_IS_REVOKED);
+      expect("Wrong authority cannot release hold", {7,25}, Code::CERT_IS_REVOKED);
+      expect("Permanent revocation cannot be removed", {6,26}, Code::CRL_SIGNER_REVOKED);
+      expect("Partitioned delta alone", {9,27}, Code::NO_REVOCATION_DATA);
+      expect("Earlier original signer revocation", {3,28}, Code::CRL_SIGNER_REVOKED);
+      expect("Permanent leaf revocation cannot be cleared", {29,26}, Code::CRL_INVALID_DELTA);
+      expect("Partitioned hold release", {9,31,30}, Code::VERIFIED);
+      expect("Cross-key partitioned hold release", {9,31,32}, Code::CRL_INVALID_DELTA);
+      expect("Second partition signer on hold", {9,10,34}, Code::CRL_SIGNER_REVOKED);
+      expect("Complete signer hold", {35}, Code::CRL_SIGNER_REVOKED);
+      expect("Signer hold release", {35,36}, Code::VERIFIED);
+      expect("Original list cannot mask failed delta", {18,3,16}, Code::CRL_INVALID_DELTA);
+      expect("Second partition CA revocation", {9,10,33}, Code::CRL_SIGNER_REVOKED);
+      ++profiles;
+   }
+   check(profiles == 20, "Incorrect rollover profile inventory");
+   std::cout << profiles << " profiles passed 38 native linked-signer checks each\n";
+   return 0;
+}
+
+
 int main(int argc,char** argv) {
    try {
-      check(argc==6 || (argc==4 && std::string(argv[2])=="--rotation"),"Usage: multi-cases.vec pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec");
+      check(argc==6 || (argc==4 && (std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --rotation rotation.vec | --linked-lists linked-lists.vec)");
       ExplicitPolicy policy(argv[1]);
+      if(argc==4 && std::string(argv[2])=="--linked-lists") return linked_lists(policy,argv[3]);
       if(argc==4) return rotation(policy,argv[3]);
       std::ifstream input(argv[2]);
       std::string line;

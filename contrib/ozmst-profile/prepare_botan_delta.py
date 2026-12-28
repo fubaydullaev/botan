@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--digest", type=Path, required=True)
     parser.add_argument("--signer", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--rollover", action="store_true", help="Output linked CA and CRL signer revocation cases")
     args = parser.parse_args()
     fixture.DIGEST = native_digest(args.digest, False)
     fixture.SIGNER = ctypes.CDLL(str(args.signer.resolve()))
@@ -48,6 +49,66 @@ def main():
         root_subject = certificate_fields(root)["subject"]
         ca_serial = int.from_bytes(single(certificate_fields(ca)["serial"])[1],"big")
         leaf_subject = certificate_fields(leaf)["subject"]
+        if args.rollover:
+            # Synthetic values only. The two CAs have identical distinguished names.
+            original_id = b"original fixture key"
+            replacement_id = b"replacement fixture key"
+
+            def certificate(serial_no, key, subject_id, is_ca):
+                body = chain_tbs(profile, serial_no, issuer, issuer if is_ca else leaf_subject,
+                                 point(key), is_ca, 1 if is_ca else None)
+                body = add_extension(body, fixture.extension("2.5.29.14", der(4, subject_id)))
+                body = add_extension(body, fixture.extension("2.5.29.35", seq(der(128, original_id))))
+                # Both the leaf and the cross-certificate advertise deltas.
+                # The reserved .invalid URI is never fetched by the tests.
+                if serial_no != 101:
+                    name = der(160, der(160, der(134, b"http://rollover.invalid/delta.crl")))
+                    body = add_extension(body, fixture.extension("2.5.29.46", seq(seq(name))))
+                return fixture.sign_object(profile, 1, body).hex()
+
+            def signed(number, serial_no=302, reason=None, base=None, mask=None, signer=2, aki=replacement_id,
+                       extra=b""):
+                scope = b"" if mask is None else fixture.extension(
+                    "2.5.29.28", seq(der(131, bytes.fromhex(mask))), True)
+                return fixture.sign_crl(profile, issuer, signer, serial=serial_no, reason=reason, number=number,
+                                 base=base, aki=aki, extra=scope + extra).hex()
+
+            first, second = "0378", "070780"
+            rows.append("|".join([
+                certificate(101, 1, original_id, True),
+                certificate(201, 2, replacement_id, True),
+                certificate(302, 3, b"previous fixture leaf", False),
+                signed(10), signed(11, reason=1, base=10),
+                signed(11, 201, reason=2, base=10), signed(11, 201, reason=2),
+                signed(10, reason=6), signed(11, reason=8, base=10),
+                signed(10, mask=first), signed(11, mask=second),
+                signed(10, reason=1, mask=first), signed(10, 201, reason=2, mask=first),
+                signed(12, base=11, reason=5, mask=second),
+                signed(12, base=10, reason=1, mask=first),
+                signed(12, 201, base=10, reason=2, mask=first),
+                signed(11, base=10, reason=1, signer=3),
+                signed(11, base=10, reason=1, aki=original_id, signer=1),
+                signed(9, signer=1, aki=original_id),
+                signed(15, 201, reason=2, signer=1, aki=original_id),
+                signed(14, 201, reason=2, signer=1, aki=original_id, base=9),
+                signed(16, extra=fixture.extension("2.5.29.28", seq(der(129, b"\xff")), True)),
+                signed(16, extra=fixture.extension("2.5.29.28", seq(der(130, b"\xff")), True)),
+                signed(11, base=10, reason=8, signer=3),
+                signed(12, base=10, reason=8, mask=first),
+                signed(11, base=10, reason=8, aki=original_id, signer=1),
+                signed(11, base=10, reason=8),
+                signed(12, reason=5, base=10, mask=second),
+                signed(9, 201, reason=2, signer=1, aki=original_id),
+                signed(10, reason=1),
+                signed(11, base=10, reason=8, mask=second),
+                signed(10, reason=6, mask=second),
+                signed(11, base=10, reason=8, mask=second, signer=3),
+                signed(12, 201, reason=5, base=11, mask=second),
+                signed(12, 201, reason=6, base=11, mask=second),
+                signed(10, 201, reason=6),
+                signed(11, 201, reason=8, base=10),
+            ]))
+            continue
         constraints = seq(der(160, seq(der(130,b"example.test"))),
                           der(161, seq(der(130,b"blocked.example.test"))))
         ca_tbs = add_extension(chain_tbs(profile,ca_serial,root_subject,issuer,point(2),True,0),

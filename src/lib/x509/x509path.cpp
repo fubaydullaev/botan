@@ -1323,6 +1323,20 @@ class Scoped_CRL_Validator final {
                failures.insert(Code::CRL_BAD_SIGNATURE);
                continue;
             }
+            const bool rollover = *signer != issuer && issuer == m_anchor && signer->issuer_dn() == issuer.subject_dn() &&
+                                  signer->subject_dn() == issuer.subject_dn();
+            if(rollover && subject != *signer) {
+               // Check the link independently against the original CA's lists
+               // and the replacement lists. Link and leaf can require different
+               // reason coverage. Do not re-enter when checking the link itself.
+               const auto status = check(*signer, issuer);
+               if(status.contains(Code::CERT_IS_REVOKED)) {
+                  return {Code::CRL_SIGNER_REVOKED};
+               }
+               if(!status.contains(Code::VALID_CRL_CHECKED)) {
+                  return status;
+               }
+            }
             auto reason = scoped_crl_reason(base, subject);
             bool delta_failed = false;
             for(const auto& delta : lists) {
@@ -1336,12 +1350,6 @@ class Scoped_CRL_Validator final {
                   if(!authenticated_list(delta, *signer)) {
                      delta_failed = true;
                      continue;
-                  }
-                  // A delta can also revoke the rollover certificate itself.
-                  if(*signer != issuer && signer->issuer_dn() == issuer.subject_dn() &&
-                     signer->subject_dn() == issuer.subject_dn() && scoped_crl_reason(delta, *signer)) {
-                     delta_failed = true;
-                     break;
                   }
                   if(const auto update = scoped_crl_reason(delta, subject)) {
                      if(*update == CRL_Code::RemoveFromCrl) {
@@ -1361,6 +1369,11 @@ class Scoped_CRL_Validator final {
                }
             }
             used.push_back(&base);
+            // An invalid applicable delta must not be masked by an older
+            // full list from the other key in a direct rollover.
+            if(delta_failed && rollover) {
+               return {Code::CRL_INVALID_DELTA};
+            }
             if(delta_failed) {
                failures.insert(Code::CRL_INVALID_DELTA);
                continue;
@@ -1408,14 +1421,16 @@ class Scoped_CRL_Validator final {
          }
       }
 
-      // Bounded direct rollover: a complete, unpartitioned list can cover
-      // the previous key's serials when the pinned CA signed a link to the
-      // replacement CA. A matching DN, or a new self-signed root, is insufficient.
+      // Only a CA link issued directly by the pinned anchor can replace its
+      // list signer. A reason partition must also cover the link certificate
+      // together with the other authenticated partitions.
       std::optional<X509_Certificate> linked_signer(const X509_CRL& crl, const X509_Certificate& issuer) {
+         const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
          if(issuer != m_anchor || !issuer.is_CA_cert() || crl.issuer_dn() != issuer.subject_dn() ||
-            crl.authority_key_id().empty() ||
-            issuer.subject_key_id().empty() || crl.authority_key_id() == issuer.subject_key_id() ||
-            is_delta_crl(crl) || crl.extensions().extension_set(OID("2.5.29.28")) ||
+            crl.authority_key_id().empty() || issuer.subject_key_id().empty() ||
+            crl.authority_key_id() == issuer.subject_key_id() || is_delta_crl(crl) ||
+            (idp && (idp->distribution_point_name() || idp->only_contains_user_certs() || idp->only_contains_ca_certs() ||
+                     idp->only_contains_attribute_certs() || idp->indirect_crl() || !idp->only_some_reasons())) ||
             std::ranges::any_of(crl.get_revoked(), [](const auto& entry) {
                return entry.extensions().extension_set(OID("2.5.29.29"));
             })) {
@@ -1436,9 +1451,10 @@ class Scoped_CRL_Validator final {
                Certificate_Status_Code::VERIFIED) {
                continue;
             }
-            if(authenticated_list(crl, link) && !scoped_crl_reason(crl, link)) {
-               return link;
+            if(!authenticated_list(crl, link)) {
+               continue;
             }
+            return link;
          }
          return std::nullopt;
       }

@@ -583,3 +583,43 @@ points and certificateIssuer entries. A separate eleventh check supplies
 the old list alongside the newer revoking list and requires revocation.
 The rollover test uses complete lists. The separate delta and indirect
 corpora do not prove combined rollover plus delta or indirect handling.
+
+### Revocation of a replacement CRL signer
+
+Run from contrib/ozmst-profile with the explicit test build described
+above. The linked-lists.vec rows contain only synthetic public test data.
+Each of 20 rows holds three DER certificates followed by 34 DER CRLs in
+hex. Fields 0, 1 and 2 are the pinned CA, a same-name CA link signed by
+that anchor, and the previous leaf. Indices 3 through 36 are the lists
+referenced in the runner. The positive inputs include Freshest CRL on
+the link and leaf. The .invalid distribution point is never contacted.
+The validation time is 2026-12-22 00:00 UTC. All keys and parameter
+associations are disposable test values.
+
+The 38 cases per row distinguish target revocation from loss of the
+signer's authority. They include complete and delta revocation of the
+link by its original issuer, complementary reason masks, partial
+coverage, a wrong signing key, incompatible releases, valid hold
+removal, and stale-list fallback. Only the original root is trusted.
+An intact leaf signature does not establish the CRL signer's status.
+
+
+    ./botan-native-pkix.exe multi-cases.vec --linked-lists linked-lists.vec
+    python -B prepare_botan_delta.py --rollover --digest /path/to/ozmst-empty.dll --signer /path/to/ozmst286.dll --output rebuilt.vec
+    ./botan-native-pkix.exe multi-cases.vec --linked-lists rebuilt.vec
+
+The issuer must be the pinned CA. The same-name link is untrusted
+input. Its signature, identity, key identifiers, constraints and
+validity are checked before the scoped validator checks the link's
+revocation status independently. Both the original key and the
+replacement key can report revocation of the link. A revoked link
+produces CRL_SIGNER_REVOKED. An invalid applicable replacement delta
+fails closed even if a prior key's clean list is available.
+
+Rollover supports direct complete lists and reason-only partitions with
+corresponding authenticated deltas. A named issuing distribution point,
+a CA-only or user-only list, or an indirect list cannot by itself
+authorize the replacement signer under this bounded rule. Use the
+separate delegated path tests for indirect issuers. Each run passed
+760 checks on 20 synthetic profiles. The corpus is generated with
+fresh signatures, so compare outcomes rather than file hashes.

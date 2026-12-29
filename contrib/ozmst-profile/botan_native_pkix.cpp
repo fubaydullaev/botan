@@ -405,10 +405,86 @@ static int linked_lists(ExplicitPolicy& policy, const std::string& file) {
 }
 
 
+static int named_rollover(ExplicitPolicy& policy, const std::string& file) {
+   using Code = Botan::Certificate_Status_Code;
+   const auto at = std::chrono::system_clock::from_time_t(1797897600);
+   std::ifstream input(file);
+   std::string line;
+   size_t profiles = 0;
+   size_t checks = 0;
+   while(std::getline(input, line)) {
+      const auto row = split(line);
+      check(row.size() == 40, "Invalid named rollover record");
+      const auto anchor = cert(row[0]);
+      auto validate = [&](const char* label, size_t leaf, std::initializer_list<size_t> candidates,
+                          std::initializer_list<size_t> evidence, Code expected) {
+         Botan::Certificate_Store_In_Memory store(anchor);
+         std::vector<Botan::X509_Certificate> path{cert(row.at(leaf))};
+         for(auto index : candidates) {
+            path.push_back(cert(row.at(index)));
+         }
+         for(auto index : evidence) {
+            store.add_crl(crl(row.at(index)));
+         }
+         const auto result = Botan::x509_path_validate(path, policy, store, "", Botan::Usage_Type::UNSPECIFIED, at);
+         if(result.result() != expected) {
+            throw std::runtime_error(std::string(label) + ": " + result.result_string());
+         }
+         ++checks;
+      };
+      validate("Named complete", 2, {1}, {7,11}, Code::VERIFIED);
+      validate("Named complete revoked", 2, {1}, {7,12}, Code::CERT_IS_REVOKED);
+      validate("Named delta revoked", 2, {1}, {7,11,13}, Code::CERT_IS_REVOKED);
+      validate("Named replacement reasons", 2, {1}, {7,14,15}, Code::VERIFIED);
+      validate("Only one partition", 2, {1}, {7,14}, Code::NO_REVOCATION_DATA);
+      validate("Missing signer status", 2, {1}, {11}, Code::NO_REVOCATION_DATA);
+      validate("Signer status wrong DP", 2, {1}, {17,11}, Code::NO_REVOCATION_DATA);
+      validate("Leaf wrong DP", 2, {1}, {7,16}, Code::NO_REVOCATION_DATA);
+      validate("No replacement", 2, {}, {7,11}, Code::CRL_BAD_SIGNATURE);
+      validate("Revoked replacement", 2, {1}, {8,11}, Code::CRL_SIGNER_REVOKED);
+      validate("Delta revoked replacement", 2, {1}, {7,29,11}, Code::CRL_SIGNER_REVOKED);
+      validate("Indirect complete", 3, {1,4}, {7,9,18}, Code::VERIFIED);
+      validate("Indirect complete revoked", 3, {1,4}, {7,9,19}, Code::CERT_IS_REVOKED);
+      validate("Other issuer serial collision", 3, {1,4}, {7,9,20}, Code::VERIFIED);
+      validate("Indirect delta revoked", 3, {1,4}, {7,9,18,21}, Code::CERT_IS_REVOKED);
+      validate("Other issuer delta collision", 3, {1,4}, {7,9,18,22}, Code::VERIFIED);
+      validate("Indirect partitioned", 3, {1,4}, {7,9,25,26}, Code::VERIFIED);
+      validate("Indirect partitioned revoked", 3, {1,4}, {7,9,27,26}, Code::CERT_IS_REVOKED);
+      validate("Indirect missing coverage", 3, {1,4}, {7,9,25}, Code::NO_REVOCATION_DATA);
+      validate("No indirect flag", 3, {1,4}, {7,9,23}, Code::NO_REVOCATION_DATA);
+      validate("Wrong delegate name", 6, {1,4}, {7,9,18}, Code::NO_REVOCATION_DATA);
+      validate("Wrong indirect DP", 3, {1,4}, {7,9,24}, Code::NO_REVOCATION_DATA);
+      validate("Missing delegate", 3, {1}, {7,9,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Missing link for delegate", 3, {4}, {7,9,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Unauthorized key usage", 3, {1,5}, {7,9,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Missing delegate status", 3, {1,4}, {7,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Missing CA link status", 3, {1,4}, {9,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Revoked delegate", 3, {1,4}, {7,10,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Delta revoked delegate", 3, {1,4}, {7,9,30,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Revoked CA above delegate", 3, {1,4}, {8,9,18}, Code::CRL_BAD_SIGNATURE);
+      validate("Wrong indirect key", 3, {1,4}, {7,9,28}, Code::CRL_BAD_SIGNATURE);
+      validate("No certificateIssuer defaults to list issuer", 3, {1,4}, {7,9,31}, Code::VERIFIED);
+      validate("User scope with independent link status", 2, {1}, {7,32}, Code::VERIFIED);
+      validate("User scope missing link coverage", 2, {1}, {32}, Code::NO_REVOCATION_DATA);
+      validate("CA scope excludes leaf", 2, {1}, {7,33}, Code::NO_REVOCATION_DATA);
+      validate("Inherited matching issuer", 3, {1,4}, {7,9,34}, Code::CERT_IS_REVOKED);
+      validate("Inherited unrelated issuer", 3, {1,4}, {7,9,35}, Code::VERIFIED);
+      validate("Inherited matching delta issuer", 3, {1,4}, {7,9,18,36}, Code::CERT_IS_REVOKED);
+      validate("Inherited unrelated delta issuer", 3, {1,4}, {7,9,18,37}, Code::VERIFIED);
+      validate("Other indirect endpoint delta", 3, {1,4}, {7,9,18,38}, Code::VERIFIED);
+      validate("Other replacement endpoint delta", 2, {1}, {7,11,39}, Code::VERIFIED);
+      ++profiles;
+   }
+   check(profiles == 20 && checks == 820, "Wrong named rollover inventory");
+   std::cout << checks << " native named rollover checks passed\n";
+   return 0;
+}
+
 int main(int argc,char** argv) {
    try {
-      check(argc==6 || (argc==4 && (std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --rotation rotation.vec | --linked-lists linked-lists.vec)");
+      check(argc==6 || (argc==4 && (std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists" || std::string(argv[2])=="--named-rollover")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec)");
       ExplicitPolicy policy(argv[1]);
+      if(argc==4 && std::string(argv[2])=="--named-rollover") return named_rollover(policy,argv[3]);
       if(argc==4 && std::string(argv[2])=="--linked-lists") return linked_lists(policy,argv[3]);
       if(argc==4) return rotation(policy,argv[3]);
       std::ifstream input(argv[2]);

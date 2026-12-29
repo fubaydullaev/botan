@@ -18,7 +18,10 @@ def main():
     parser.add_argument("--digest", type=Path, required=True)
     parser.add_argument("--signer", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--rollover", action="store_true", help="Output linked CA and CRL signer revocation cases")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--issuer-controls", action="store_true", help="Generate indirect certificateIssuer controls")
+    mode.add_argument("--named-rollover", action="store_true", help="Generate scoped direct and indirect CA rollover cases")
+    mode.add_argument("--rollover", action="store_true", help="Output linked CA and CRL signer revocation cases")
     args = parser.parse_args()
     fixture.DIGEST = native_digest(args.digest, False)
     fixture.SIGNER = ctypes.CDLL(str(args.signer.resolve()))
@@ -49,6 +52,10 @@ def main():
         root_subject = certificate_fields(root)["subject"]
         ca_serial = int.from_bytes(single(certificate_fields(ca)["serial"])[1],"big")
         leaf_subject = certificate_fields(leaf)["subject"]
+        if args.named_rollover or args.issuer_controls:
+            from prepare_named_rollover import named_row
+            rows.append(named_row(profile, issuer, leaf_subject, point, add_extension, args.issuer_controls))
+            continue
         if args.rollover:
             # Synthetic values only. The two CAs have identical distinguished names.
             original_id = b"original fixture key"

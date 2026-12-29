@@ -1422,15 +1422,16 @@ class Scoped_CRL_Validator final {
       }
 
       // Only a CA link issued directly by the pinned anchor can replace its
-      // list signer. A reason partition must also cover the link certificate
-      // together with the other authenticated partitions.
+      // list signer. The caller checks the named scope against the target,
+      // and obtains independent coverage for the signing certificate.
       std::optional<X509_Certificate> linked_signer(const X509_CRL& crl, const X509_Certificate& issuer) {
          const auto* idp = crl.extensions().get_extension_object_as<Cert_Extension::CRL_Issuing_Distribution_Point>();
          if(issuer != m_anchor || !issuer.is_CA_cert() || crl.issuer_dn() != issuer.subject_dn() ||
             crl.authority_key_id().empty() || issuer.subject_key_id().empty() ||
             crl.authority_key_id() == issuer.subject_key_id() || is_delta_crl(crl) ||
-            (idp && (idp->distribution_point_name() || idp->only_contains_user_certs() || idp->only_contains_ca_certs() ||
-                     idp->only_contains_attribute_certs() || idp->indirect_crl() || !idp->only_some_reasons())) ||
+            (idp && (idp->only_contains_attribute_certs() || idp->indirect_crl() ||
+                     (!idp->distribution_point_name() &&
+                      (idp->only_contains_user_certs() || idp->only_contains_ca_certs() || !idp->only_some_reasons())))) ||
             std::ranges::any_of(crl.get_revoked(), [](const auto& entry) {
                return entry.extensions().extension_set(OID("2.5.29.29"));
             })) {

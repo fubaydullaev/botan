@@ -623,3 +623,13 @@ authorize the replacement signer under this bounded rule. Use the
 separate delegated path tests for indirect issuers. Each run passed
 760 checks on 20 synthetic profiles. The corpus is generated with
 fresh signatures, so compare outcomes rather than file hashes.
+
+## Named CRL rollover
+
+The offline named-lists.vec corpus covers 41 checks per synthetic profile
+(820 total). Only the original issuer is pinned. Cases include a same-name
+replacement key, delegated CRL signing, independent signer status, named
+distribution points, reason coverage and delta lists. Pass multi-cases.vec --named-rollover named-lists.vec to the native policy runner.
+
+The fixtures use public test keys and reserved names. They establish no
+production parameter assignments or hardware compatibility.

@@ -633,3 +633,8 @@ distribution points, reason coverage and delta lists. Pass multi-cases.vec --nam
 
 The fixtures use public test keys and reserved names. They establish no
 production parameter assignments or hardware compatibility.
+
+Run the native runner with multi-cases.vec --issuer-controls issuer-controls.vec
+for 240 indirect CRL checks. Each profile has two valid cases, two revoked
+cases and eight malformed cases. A malformed list must fail decoding or
+validation. Reporting the target as revoked also fails that negative test.

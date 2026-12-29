@@ -405,7 +405,7 @@ static int linked_lists(ExplicitPolicy& policy, const std::string& file) {
 }
 
 
-static int named_rollover(ExplicitPolicy& policy, const std::string& file) {
+static int named_rollover(ExplicitPolicy& policy, const std::string& file, bool controls) {
    using Code = Botan::Certificate_Status_Code;
    const auto at = std::chrono::system_clock::from_time_t(1797897600);
    std::ifstream input(file);
@@ -414,7 +414,7 @@ static int named_rollover(ExplicitPolicy& policy, const std::string& file) {
    size_t checks = 0;
    while(std::getline(input, line)) {
       const auto row = split(line);
-      check(row.size() == 40, "Invalid named rollover record");
+      check(row.size() == (controls ? 21 : 40), "Invalid named rollover record");
       const auto anchor = cert(row[0]);
       auto validate = [&](const char* label, size_t leaf, std::initializer_list<size_t> candidates,
                           std::initializer_list<size_t> evidence, Code expected) {
@@ -432,6 +432,39 @@ static int named_rollover(ExplicitPolicy& policy, const std::string& file) {
          }
          ++checks;
       };
+      if(controls) {
+         // Decode separately so a malformed support list cannot satisfy a negative case.
+         const auto link_status = crl(row.at(7));
+         const auto signer_status = crl(row.at(8));
+         for(size_t index = 9; index <= 20; ++index) {
+            Botan::Certificate_Store_In_Memory store(anchor);
+            store.add_crl(link_status);
+            store.add_crl(signer_status);
+            if(index == 20) {
+               store.add_crl(crl(row.at(19)));
+            }
+            const bool malformed = index <= 13 || index == 15 || index == 16 || index == 20;
+            try {
+               store.add_crl(crl(row.at(index)));
+            } catch(const Botan::Decoding_Error&) {
+               if(!malformed) {
+                  throw;
+               }
+               ++checks;
+               continue;
+            }
+            const std::vector<Botan::X509_Certificate> path{cert(row[3]), cert(row[1]), cert(row[4])};
+            const auto result = Botan::x509_path_validate(path, policy, store, "", Botan::Usage_Type::UNSPECIFIED, at);
+            const auto expected = (index == 14 || index == 18) ? Code::CERT_IS_REVOKED : Code::VERIFIED;
+            if(malformed ? (result.result() == Code::VERIFIED || result.result() == Code::CERT_IS_REVOKED)
+                         : result.result() != expected) {
+               throw std::runtime_error("Issuer record " + std::to_string(index) + ": " + result.result_string());
+            }
+            ++checks;
+         }
+         ++profiles;
+         continue;
+      }
       validate("Named complete", 2, {1}, {7,11}, Code::VERIFIED);
       validate("Named complete revoked", 2, {1}, {7,12}, Code::CERT_IS_REVOKED);
       validate("Named delta revoked", 2, {1}, {7,11,13}, Code::CERT_IS_REVOKED);
@@ -475,16 +508,16 @@ static int named_rollover(ExplicitPolicy& policy, const std::string& file) {
       validate("Other replacement endpoint delta", 2, {1}, {7,11,39}, Code::VERIFIED);
       ++profiles;
    }
-   check(profiles == 20 && checks == 820, "Wrong named rollover inventory");
+   check(profiles == 20 && checks == (controls ? 240 : 820), "Wrong named rollover inventory");
    std::cout << checks << " native named rollover checks passed\n";
    return 0;
 }
 
 int main(int argc,char** argv) {
    try {
-      check(argc==6 || (argc==4 && (std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists" || std::string(argv[2])=="--named-rollover")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec)");
+      check(argc==6 || (argc==4 && (std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists" || std::string(argv[2])=="--named-rollover" || std::string(argv[2])=="--issuer-controls")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec | --issuer-controls issuer-controls.vec)");
       ExplicitPolicy policy(argv[1]);
-      if(argc==4 && std::string(argv[2])=="--named-rollover") return named_rollover(policy,argv[3]);
+      if(argc==4 && (std::string(argv[2])=="--named-rollover" || std::string(argv[2])=="--issuer-controls")) return named_rollover(policy,argv[3],std::string(argv[2])=="--issuer-controls");
       if(argc==4 && std::string(argv[2])=="--linked-lists") return linked_lists(policy,argv[3]);
       if(argc==4) return rotation(policy,argv[3]);
       std::ifstream input(argv[2]);

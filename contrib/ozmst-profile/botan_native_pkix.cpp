@@ -487,6 +487,16 @@ static int named_rollover(ExplicitPolicy& policy, const std::string& file, bool 
       validate("No replacement", 2, {}, {7,11}, Code::CRL_BAD_SIGNATURE);
       validate("Revoked replacement", 2, {1}, {8,11}, Code::CRL_SIGNER_REVOKED);
       validate("Delta revoked replacement", 2, {1}, {7,29,11}, Code::CRL_SIGNER_REVOKED);
+      validate("Indirect conflict", 3, {1,4}, {7,9,18,19}, Code::CRL_CONFLICT);
+      validate("Reverse indirect conflict", 3, {1,4}, {19,18,9,7}, Code::CRL_CONFLICT);
+      validate("Indirect delta conflict", 3, {1,4}, {7,9,18,21,22}, Code::CRL_CONFLICT);
+      validate("Reverse indirect delta conflict", 3, {1,4}, {22,21,18,9,7}, Code::CRL_CONFLICT);
+      validate("Indirect partition conflict", 3, {1,4}, {7,9,25,26,27}, Code::CRL_CONFLICT);
+      validate("Reverse indirect partition conflict", 3, {1,4}, {27,26,25,9,7}, Code::CRL_CONFLICT);
+      validate("Indirect duplicate", 3, {1,4}, {7,9,18,18}, Code::VERIFIED);
+      validate("Reverse indirect duplicate", 3, {1,4}, {18,18,9,7}, Code::VERIFIED);
+      validate("Unauthenticated alternative", 3, {1,4}, {7,9,18,28}, Code::VERIFIED);
+      validate("Reverse unauthenticated alternative", 3, {1,4}, {28,18,9,7}, Code::VERIFIED);
       validate("Indirect complete", 3, {1,4}, {7,9,18}, Code::VERIFIED);
       validate("Indirect complete revoked", 3, {1,4}, {7,9,19}, Code::CERT_IS_REVOKED);
       validate("Other issuer serial collision", 3, {1,4}, {7,9,20}, Code::VERIFIED);
@@ -519,7 +529,7 @@ static int named_rollover(ExplicitPolicy& policy, const std::string& file, bool 
       validate("Other replacement endpoint delta", 2, {1}, {7,11,39}, Code::VERIFIED);
       ++profiles;
    }
-   check(profiles == 20 && checks == (controls ? 240 : 820), "Wrong named rollover inventory");
+   check(profiles == 20 && checks == (controls ? 240 : 1020), "Wrong named rollover inventory");
    std::cout << checks << " native named rollover checks passed\n";
    return 0;
 }

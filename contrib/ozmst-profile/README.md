@@ -629,8 +629,9 @@ fresh signatures, so compare outcomes rather than file hashes.
 
 ## Named CRL rollover
 
-The offline named-lists.vec corpus covers 41 checks per synthetic profile
-(820 total). Only the original issuer is pinned. Cases include a same-name
+The offline named-lists.vec corpus covers 51 checks per synthetic profile
+(1020 total). Both input orders cover indirect complete, delta and
+reason-partition conflicts, duplicate lists and wrong-key alternatives. Only the original issuer is pinned. Cases include a same-name
 replacement key, delegated CRL signing, independent signer status, named
 distribution points, reason coverage and delta lists. Pass multi-cases.vec --named-rollover named-lists.vec to the native policy runner.
 

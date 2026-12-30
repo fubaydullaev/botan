@@ -596,7 +596,7 @@ the link and leaf. The .invalid distribution point is never contacted.
 The validation time is 2026-12-22 00:00 UTC. All keys and parameter
 associations are disposable test values.
 
-The 38 cases per row distinguish target revocation from loss of the
+The 49 cases per row distinguish target revocation from loss of the
 signer's authority. They include complete and delta revocation of the
 link by its original issuer, complementary reason masks, partial
 coverage, a wrong signing key, incompatible releases, valid hold
@@ -621,7 +621,10 @@ corresponding authenticated deltas. A named issuing distribution point,
 a CA-only or user-only list, or an indirect list cannot by itself
 authorize the replacement signer under this bounded rule. Use the
 separate delegated path tests for indirect issuers. Each run passed
-760 checks on 20 synthetic profiles. The corpus is generated with
+980 checks on 20 synthetic profiles. The validator reports CRL_CONFLICT
+when different signed bodies share the selected signing key, scope,
+list kind and number. Both orders cover conflicting complete and delta
+lists, duplicate evidence and wrong signing keys. The corpus is generated with
 fresh signatures, so compare outcomes rather than file hashes.
 
 ## Named CRL rollover

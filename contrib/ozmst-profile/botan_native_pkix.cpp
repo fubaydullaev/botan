@@ -359,6 +359,17 @@ static int linked_lists(ExplicitPolicy& policy, const std::string& file) {
             throw std::runtime_error(std::string(label) + ": " + result.result_string());
          }
       };
+      expect("Complete conflict", {9,10,11}, Code::CRL_CONFLICT);
+      expect("Reverse complete conflict", {11,10,9}, Code::CRL_CONFLICT);
+      expect("Delta conflict", {3,4,5}, Code::CRL_CONFLICT);
+      expect("Reverse delta conflict", {5,4,3}, Code::CRL_CONFLICT);
+      expect("Partition delta conflict", {9,10,14,15}, Code::CRL_CONFLICT);
+      expect("Reverse partition delta conflict", {15,14,10,9}, Code::CRL_CONFLICT);
+      expect("Repeated partition", {9,9,10}, Code::VERIFIED);
+      expect("Reverse repeated partition", {10,9,9}, Code::VERIFIED);
+      expect("Repeated release", {35,36,36}, Code::VERIFIED);
+      expect("Reverse repeated release", {36,36,35}, Code::VERIFIED);
+      expect("Reverse wrong signing key", {16,3}, Code::CRL_INVALID_DELTA);
       expect("Original issuer", {18}, Code::VERIFIED, false);
       expect("Missing rollover certificate", {3}, Code::CRL_BAD_SIGNATURE, false);
       expect("Replacement complete list", {3}, Code::VERIFIED);
@@ -400,7 +411,7 @@ static int linked_lists(ExplicitPolicy& policy, const std::string& file) {
       ++profiles;
    }
    check(profiles == 20, "Incorrect rollover profile inventory");
-   std::cout << profiles << " profiles passed 38 native linked-signer checks each\n";
+   std::cout << profiles << " profiles passed 49 native linked-signer checks each\n";
    return 0;
 }
 

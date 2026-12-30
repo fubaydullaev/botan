@@ -1305,6 +1305,13 @@ class Scoped_CRL_Validator final {
             }
             return a.crl_number_bigint() > b.crl_number_bigint();
          });
+         auto conflicting = [&](const X509_CRL& selected, const X509_Certificate& signer) {
+            return selected.crl_number_bigint().has_value() && std::ranges::any_of(lists, [&](const X509_CRL& other) {
+               return selected.crl_number_bigint() == other.crl_number_bigint() &&
+                      is_delta_crl(selected) == is_delta_crl(other) && same_crl_scope(selected, other) &&
+                      selected.signed_body() != other.signed_body() && authenticated_list(other, signer);
+            });
+         };
          uint16_t coverage = 0;
          std::vector<const X509_CRL*> used;
          std::set<Code> failures;
@@ -1322,6 +1329,9 @@ class Scoped_CRL_Validator final {
             if(!signer) {
                failures.insert(Code::CRL_BAD_SIGNATURE);
                continue;
+            }
+            if(conflicting(base, *signer)) {
+               return {Code::CRL_CONFLICT};
             }
             const bool rollover = *signer != issuer && issuer == m_anchor && signer->issuer_dn() == issuer.subject_dn() &&
                                   signer->subject_dn() == issuer.subject_dn();
@@ -1350,6 +1360,9 @@ class Scoped_CRL_Validator final {
                   if(!authenticated_list(delta, *signer)) {
                      delta_failed = true;
                      continue;
+                  }
+                  if(conflicting(delta, *signer)) {
+                     return {Code::CRL_CONFLICT};
                   }
                   if(const auto update = scoped_crl_reason(delta, subject)) {
                      if(*update == CRL_Code::RemoveFromCrl) {

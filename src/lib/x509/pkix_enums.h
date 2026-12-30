@@ -115,6 +115,7 @@ enum class Certificate_Status_Code : uint16_t {
    SIGNATURE_ALGO_BAD_PARAMS = 5005,
    EXCEEDED_SEARCH_LIMITS = 5006,
    CRL_SIGNER_REVOKED = 5007,
+   CRL_CONFLICT = 5008,
 };
 
 /**

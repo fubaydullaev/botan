@@ -642,3 +642,15 @@ Run the native runner with multi-cases.vec --issuer-controls issuer-controls.vec
 for 240 indirect CRL checks. Each profile has two valid cases, two revoked
 cases and eight malformed cases. A malformed list must fail decoding or
 validation. Reporting the target as revoked also fails that negative test.
+
+### Signed algorithm parameters
+
+Run the native test binary with multi-cases.vec --signed-parameters signed-parameters.vec.
+The public synthetic records contain a zero-based domain index, variant
+(0 absent, 1 explicit NULL, 2 different profile), type (0 CRL or 1 anchor),
+and hex DER. Each six-row group uses a synthetic self-signed anchor.
+The OpenSSL provider runner re-signed the altered bodies with test scalar
+one. No private key file is required. The test authenticates each TBS
+under the anchor profile before calling the X.509 signature check with
+the declared algorithm. Expect 40 positive and 80 negative decisions over
+20 synthetic profiles. These are test-only algorithm assignments.

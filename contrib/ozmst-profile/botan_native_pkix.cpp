@@ -534,10 +534,50 @@ static int named_rollover(ExplicitPolicy& policy, const std::string& file, bool 
    return 0;
 }
 
+// Authenticate the signed bytes under the expected issuer profile first.
+// The three cases are baseline, signed NULL, and a different profile.
+static int signed_parameters(const ExplicitPolicy& policy,const std::string& input_file) {
+   std::ifstream input(input_file);
+   std::array<size_t,4> counts{};
+   std::string line;
+   while(std::getline(input,line)) {
+      std::array<Row,6> batch;
+      batch[0]=split(line);
+      for(size_t i=1;i<6;i++) {
+         check(bool(std::getline(input,line)),"Truncated signed parameter set");
+         batch[i]=split(line);
+      }
+      check(batch[0].size()==4,"Invalid signed parameter row");
+      const auto profile=batch[0][0];
+      check(profile.size()==1 && profile[0]>='0' && profile[0]<='3',"Unknown profile");
+      counts.at(profile[0]-'0')++;
+      const auto anchor=cert(batch[1].at(3));
+      auto key=policy.public_key_for(anchor);
+      check(bool(key),"Decode issuer");
+      for(size_t i=0;i<batch.size();i++) {
+         const auto& fields=batch[i];
+         check(fields.size()==4 && fields[0]==profile && fields[1]==std::to_string(i/2) &&
+               fields[2]==std::to_string(i%2),"Unexpected signed parameter layout");
+         auto verify=[&](const auto& object) {
+            auto raw=key->create_x509_verification_op(anchor.signature_algorithm(),"");
+            raw->update(object.tbs_data());
+            check(raw->is_valid_signature(object.signature()),"Signed body failed authentication");
+            check(object.check_signature(*key)==(i<2),"Incorrect signed profile result");
+         };
+         if(i%2==0) verify(crl(fields[3]));
+         else verify(cert(fields[3]));
+      }
+   }
+   for(auto count:counts) check(count==5,"Incomplete fixture inventory");
+   std::cout<<"120 signed controls: 40 accepted, 40 NULL and 40 other-profile identifiers rejected\n";
+   return 0;
+}
+
 int main(int argc,char** argv) {
    try {
-      check(argc==6 || (argc==4 && (std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists" || std::string(argv[2])=="--named-rollover" || std::string(argv[2])=="--issuer-controls")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec | --issuer-controls issuer-controls.vec)");
+      check(argc==6 || (argc==4 && (std::string(argv[2])=="--signed-parameters" || std::string(argv[2])=="--rotation" || std::string(argv[2])=="--linked-lists" || std::string(argv[2])=="--named-rollover" || std::string(argv[2])=="--issuer-controls")),"Usage: multi-cases.vec (pkix.vec botan-delta.vec policy-cases.vec botan-policy-stress.vec | --signed-parameters signed-parameters.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec | --issuer-controls issuer-controls.vec)");
       ExplicitPolicy policy(argv[1]);
+      if(argc==4 && std::string(argv[2])=="--signed-parameters") return signed_parameters(policy,argv[3]);
       if(argc==4 && (std::string(argv[2])=="--named-rollover" || std::string(argv[2])=="--issuer-controls")) return named_rollover(policy,argv[3],std::string(argv[2])=="--issuer-controls");
       if(argc==4 && std::string(argv[2])=="--linked-lists") return linked_lists(policy,argv[3]);
       if(argc==4) return rotation(policy,argv[3]);
